@@ -8,9 +8,9 @@ Pixeloop is open source and works with DeepSeek Harness (DSH), WorkBuddy, Claude
 
 <!-- source-film -->
 
-[![Watch Pixeloop in action](./assets/pixeloop.jpg)](./assets/pixeloop.mp4)
+https://github.com/user-attachments/assets/c9daf3be-c38a-45c3-8325-2524fb521fcc
 
-**32 seconds · 1080p** · [Watch the demo (MP4)](./assets/pixeloop.mp4)
+**32 seconds · 1080p** · [Open MP4](./assets/pixeloop.mp4)
 
 0:08 Fix a clipped title · 0:18 Zoom in with one line of code · 0:22 Sync music and sound effects
 

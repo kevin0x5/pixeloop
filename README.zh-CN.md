@@ -8,9 +8,9 @@ Pixeloop 是一款用代码制作视频的开源工具。说说你想做什么�
 
 <!-- source-film -->
 
-[![观看 Pixeloop 介绍片](./assets/pixeloop.jpg)](./assets/pixeloop.mp4)
+https://github.com/user-attachments/assets/c9daf3be-c38a-45c3-8325-2524fb521fcc
 
-**32 秒 · 1080p** · [播放介绍片（MP4）](./assets/pixeloop.mp4)
+**32 秒 · 1080p** · [打开 MP4 文件](./assets/pixeloop.mp4)
 
 0:08 修正被截断的标题 · 0:18 用一行代码让镜头推近 · 0:22 让配乐和音效跟上画面
 
