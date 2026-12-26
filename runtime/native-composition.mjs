@@ -2040,7 +2040,10 @@ export class NativeComposition {
         name:assets.find(item=>item.path===track.path)?.name??track.path.split('/').at(-1)})),
       ...(timeline.soundBindings?.length&&{soundBindings:timeline.soundBindings.map(soundBindingView)}),
       ...(evidence&&{evidence:{...evidence,actionPixels:undefined,...(evidence.qualityReview?.windows&&{
-        confirmedWindows:evidence.qualityReview.windows.map((_,index)=>passedPlaybackReview(evidence,index)?.note??null),
+        confirmedWindows:evidence.qualityReview.windows.map((_,index)=>{
+          const passed=passedPlaybackReview(evidence,index);
+          return passed?(passed.note||true):null;
+        }),
       })}}),...(captureOutdated&&{captureOutdated}),...(qualityOutdated&&{qualityOutdated}),
       ...(file&&{file}),export:job&&{...job,current:job.versionId===versionId}};
   }
@@ -2688,9 +2691,13 @@ export class NativeComposition {
     const evidence=await this.readEvidence(projectId,versionId);
     const quality=evidence?.qualityReview;
     const range=Number.isInteger(window)?quality?.windows?.[window]:null;
+    // A viewer may flag several segments in one sitting. A machine rejection
+    // without a playback decision is never a new manual review session.
+    const flagged=quality?.verdict==='revise'&&evidence.playbackReviews?.some(
+      row=>row.evidenceRun===run&&row.verdict==='revise');
     if(quality?.policy!==qualityPolicy||quality.capturePolicy!==capturePolicy||quality.directionId!==state.direction?.id||
         quality.shotPlanId!==(state.shotPlan?.goals?state.shotPlan.id:undefined)||quality.evidenceRun!==run||
-        quality.verdict!=='needs_playback'||!range)throw new Invalid('审看片段或取证版本已经变化。',409);
+        (quality.verdict!=='needs_playback'&&!flagged)||!range)throw new Invalid('审看片段或取证版本已经变化。',409);
     const binding={projectId,versionId,run,window,review:hash([quality.recordedAt,range])};
     return {evidence,quality,range,binding};
   }
@@ -2710,19 +2717,24 @@ export class NativeComposition {
     const {projectId,versionId,run,window,verdict,note,playback}=input;
     return this.ownWrite(projectId,async()=>{
       const {quality,evidence,range,binding}=await this.qualityPlaybackWindow(input);
-      if(!['pass','revise'].includes(verdict)||typeof note!=='string'||!note.trim()||note.length>600)
-        throw new Invalid('请填写这一段的连续播放结论。');
+      if(!['pass','revise'].includes(verdict))throw new Invalid('请选择保留或调整。');
+      if(note!==undefined&&(typeof note!=='string'||note.length>600))throw new Invalid('片段评论最多 600 字。');
       const played=this.playbackReceipts.check(playback?.token,binding,playback,range.viewerMode);
-      const receipt={window,evidenceRun:run,verdict,note:note.trim(),reviewedAt:Date.now(),played};
+      if(passedPlaybackReview(evidence,window)||evidence.playbackReviews?.some(
+          row=>row.window===window&&row.evidenceRun===run&&row.verdict==='revise'))
+        throw new Invalid('这段已有选择，请刷新后查看。',409);
+      const receipt={window,evidenceRun:run,verdict,note:note?.trim()??'',reviewedAt:Date.now(),played};
+      const reason=receipt.note||'已标记这段需要调整';
       const playbackReviews=[...(evidence.playbackReviews??[]).filter(item=>item.window!==window),receipt];
       const taste=range.tasteId?quality.taste?.map(item=>item.id===range.tasteId?{...item,
-        verdict:verdict==='pass'?'keep':'edit',observation:receipt.note}:item):undefined;
+        verdict:verdict==='pass'?'keep':'edit',...(receipt.note&&{observation:receipt.note})}:item):undefined;
       const decided=taste?{...quality,taste}:quality;
-      const qualityReview=verdict==='revise'?{...decided,verdict,reason:receipt.note,issues:[{
-        ...range,dimension:range.viewerMode==='sound'?'sound':range.focusHandoff?'transition':'composition',action:'revise',observation:receipt.note,
-      },...quality.issues.filter(item=>item.action==='revise')]}:decided;
+      const qualityReview=verdict==='revise'?{...decided,verdict,reason,issues:[{
+        ...range,at:range.at??(range.from+range.to)/2,
+        dimension:range.viewerMode==='sound'?'sound':range.focusHandoff?'transition':'composition',action:'revise',observation:reason,
+      },...(quality.issues??[]).filter(item=>item.action==='revise')]}:decided;
       await atomic(join(this.evidenceDir(projectId,versionId),'latest.json'),{...evidence,qualityReview,playbackReviews});
-      if(qualityReview.recutId&&verdict==='pass'&&!unresolvedPlayback({qualityReview,playbackReviews}))
+      if(qualityReview.recutId&&qualityReview.verdict==='needs_playback'&&verdict==='pass'&&!unresolvedPlayback({qualityReview,playbackReviews}))
         await this.repairs.supersedeRecut(await this.state(projectId),qualityReview);
       this.playbackReceipts.complete(playback.token);
       if(quality.shotPlanId)await this.state(projectId)

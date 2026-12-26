@@ -602,6 +602,131 @@ async function exerciseBatchDraft(page,project){
   report.checks.batchDraft=true;
 }
 
+async function exerciseSegments(page,project){
+  const path='/api/compositions/'+project.projectId;
+  const match=url=>{
+    const name=url.searchParams.get('route');
+    return [path,path+'/review-clip',path+'/quality-playback','/api/segment-fixture'].includes(name)||
+      name?.startsWith(path+'/evidence/');
+  };
+  const clip=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=0x17344c:s=640x360:r=24:d=1',
+    '-c:v','libx264','-bf','0','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+  const shots=['启程','过桥','灯光','到站','晚风','远山'].map((title,i)=>({title,id:'s'+i,from:i*2,to:i*2+2,status:'playback'}));
+  const windows=[2,0,5,4,1,3].map(i=>({from:i*2,to:i*2+1,at:i*2+.5,viewerMode:'silent',observation:shots[i].title}));
+  const evidence={samples:shots.map(({from},i)=>({time:from+.5,image:'scene'+i+'.jpg'})),
+    confirmedWindows:[],playbackReviews:[],qualityReview:{policy:2,shotPlanId:'one',evidenceRun:'clip-test',verdict:'needs_playback',
+      recordedAt:10,windows}};
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const rail=page.getByRole('navigation',{name:'片段时间线'});
+  const jump=n=>rail.getByRole('button',{name:new RegExp('^播放第 '+n+' 段，')});
+  const feedback=page.getByRole('textbox',{name:'片段反馈'});
+  const finished=()=>page.waitForFunction(()=>document.querySelector('.px-review-stage video')?.ended&&
+    document.querySelector('.px-segment-notes .primary:enabled'));
+  const requests=[],saved=[];
+  let unblock;
+  const delayed=new Promise(done=>{unblock=done;});
+  await page.route(match,async r=>{
+    const req=r.request(),target=new URL(req.url()).searchParams.get('route');
+    if(target===path)return r.fulfill({json:{...project,title:'夜色中的旅程',shotPlan:{id:'one'},direction:null,evidence,
+      production:{aligned:true,quality:evidence.qualityReview.verdict,duration:12,shots}}});
+    if(target.startsWith(path+'/evidence/')){
+      const n=Number(target.match(/scene([0-5])/)[1]);
+      return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">'+
+        '<rect width="640" height="360" fill="hsl('+(190+n*9)+',45%,20%)"/><circle cx="'+(190+50*n)+'" cy="170" r="56" fill="#eec292"/></svg>'});
+    }
+    if(target==='/api/segment-fixture')return r.fulfill({contentType:'video/mp4',body:clip});
+    const data=req.postDataJSON(),i=data.window;
+    if(target===path+'/quality-playback'){
+      saved.push(data);
+      if(data.verdict==='pass')evidence.confirmedWindows[i]=data.note||true;
+      else Object.assign(evidence.qualityReview,{verdict:'revise',issues:[{...windows[i],action:'revise'}]});
+      const receipt={window:i,evidenceRun:data.run,verdict:data.verdict,note:data.note};
+      evidence.playbackReviews.push(receipt);
+      return r.fulfill({json:receipt});
+    }
+    requests.push(i);
+    if(i===4)await delayed;
+    return r.fulfill({json:{mediaPath:'/api/segment-fixture',checks:{audio:false},playbackToken:'token-'+i,
+      normalSpeed:true,viewerMode:'silent'}}).catch(()=>{});
+  });
+  try{
+    await page.setViewportSize({width:1000,height:795});
+    await page.emulateMedia({colorScheme:'light'});
+    await page.goto(origin);
+    await page.locator('.px-media-open').filter({hasText:title}).first().click();
+    await button('回看片段').click();
+    await rail.waitFor();
+    if(await rail.locator('button').count()!==6||await jump(1).getAttribute('aria-pressed')!=='true')
+      throw Error('没有从时间最早的片段开始');
+    await feedback.fill('镜头稍慢一点');
+    await button('返回整片').click();
+    await page.getByRole('slider',{name:'播放位置'}).waitFor();
+    await button('回看片段').click();
+    if(await feedback.inputValue()!=='镜头稍慢一点'||saved.length)throw Error('返回整片后草稿丢失或被误提交');
+    const loading=page.waitForRequest(req=>new URL(req.url()).searchParams.get('route')===path+'/review-clip');
+    await jump(2).click();
+    await loading;
+    await jump(5).click();
+    unblock();
+    await finished();
+    if((await feedback.inputValue())||saved.length||requests.at(-1)!==3)throw Error('跳转串段或自动提交了结论');
+    const rendered=requests.length;
+    await jump(5).click();
+    await page.waitForFunction(()=>{
+      const video=document.querySelector('.px-review-stage video');
+      return video&&!video.paused&&!video.ended;
+    });
+    await finished();
+    if(requests.length!==rendered||saved.length)throw Error('重播当前片段时重复渲染或误提交');
+    await jump(5).press('Home');
+    if((await feedback.inputValue())!=='镜头稍慢一点'||await button('保留这段').isEnabled())throw Error('草稿丢失或跨片段复用观看记录');
+    await button('下一段').click();
+    await jump(5).click();
+    await finished();
+    await button('保留这段').click();
+    await page.locator('.px-mt-clip button[aria-pressed=true]').filter({hasText:'远山'}).waitFor();
+    if(saved.length!==1||saved[0].window!==3||saved[0].note||saved[0].playback.token!=='token-3')
+      throw Error('空评论保留的窗口或播放记录不一致');
+    await jump(5).click();
+    await page.getByText('已保留',{exact:true}).last().waitFor();
+    if(await feedback.count())throw Error('已决定的片段重复要求提交');
+    await jump(6).click();
+    await finished();
+    await button('需要调整').click();
+    await jump(1).waitFor();
+    await page.locator('.px-mt-clip button[aria-pressed=true]').filter({hasText:'有草稿'}).waitFor();
+    if(saved[1]?.window!==2||saved[1]?.verdict!=='revise'||saved[1]?.note||await feedback.inputValue()!=='镜头稍慢一点')
+      throw Error('空评论调整后未能继续查看其他片段');
+    await page.waitForFunction(()=>[...document.querySelectorAll('.px-mt-clip img')].some(i=>i.naturalWidth>0));
+    await capture(page,'segment-timeline');
+    await page.setViewportSize({width:385,height:730});
+    await jump(1).press('End');
+    await page.locator('.px-segment-receipt').waitFor();
+    const visible=await rail.evaluate(el=>{
+      const box=el.querySelector('[aria-pressed=true]').getBoundingClientRect(),track=el.getBoundingClientRect();
+      return box.left>=track.left-1&&box.right<=track.right+1&&document.documentElement.scrollWidth<=window.innerWidth;
+    });
+    const back=await button('返回整片').boundingBox();
+    if(!visible||!back||back.height>44||back.width<68)throw Error('窄窗口的片段或返回按钮显示不完整');
+    await button('上一段').click();
+    await jump(1).click();
+    await finished();
+    await capture(page,'segment-narrow');
+    await button('保留这段').click();
+    await button('保留这段').filter({visible:true}).waitFor();
+    await page.locator('.px-mt-clip button[aria-pressed=true]').filter({hasText:'过桥'}).waitFor();
+    await button('返回整片').click();
+    await page.getByRole('slider',{name:'播放位置'}).waitFor();
+    if(saved.length!==3||saved[2].window!==1||saved[2].note!=='镜头稍慢一点')throw Error('原片段的草稿没有一并提交');
+    report.checks.segmentTimeline=true;
+  }finally{
+    unblock();
+    await page.unroute(match);
+    await page.setViewportSize({width:1440,height:960});
+    await page.emulateMedia({colorScheme:'dark'});
+  }
+}
+
 async function exerciseSound(page,project){
   const path='/api/compositions/'+project.projectId;
   const match=url=>[path,path+'/review-clip','/api/sound-fixture','/api/composition-session'].includes(url.searchParams.get('route'));
@@ -640,7 +765,7 @@ async function exerciseSound(page,project){
     await page.waitForFunction(()=>document.querySelector('.px-review-stage video')?.ended);
     if(await video.evaluate(v=>v.muted)||await button('保留这段').isEnabled())throw Error('静音状态或验收记录异常');
     await button('静音重播').click();
-    await page.locator('.px-review-stage textarea:enabled').waitFor();
+    await page.locator('.px-segment-notes .primary:enabled').waitFor();
     await page.getByRole('textbox',{name:'片段反馈'}).fill('动作前后的变化看得清。');
     if(!await button('保留这段').isEnabled()||!await button('需要调整').isEnabled())throw Error('片段操作不可用');
     await button('返回整片').click();
@@ -660,6 +785,10 @@ async function exerciseSound(page,project){
     await button('静音播放').click();
     await video.waitFor();
     if(requested?.window!==1||requested.from!==2)throw Error('点击分镜后未打开对应片段');
+    const rail=page.getByRole('navigation',{name:'片段时间线'});
+    await rail.getByRole('button',{name:/^播放第 1 段/}).click();
+    await video.waitFor();
+    if(requested?.window!==0||requested.from!==0)throw Error('从单镜头进入后无法切换片段');
     await button('返回整片').click();
     await page.getByRole('slider',{name:'播放位置'}).waitFor();
     report.checks.reviewFromShot=true;
@@ -1186,7 +1315,7 @@ try {
       await route.abort().catch(() => {});
     }
   });
-  for (const exercise of onlyVoice?[exerciseRecordings]:[exerciseOnboarding,exerciseRecordings,exerciseDesktop, exerciseCard, exerciseComments, exerciseBatchDraft, exerciseSound, exerciseGesture, exerciseWorks, exercisePreparation, exerciseShotNames]) {
+  for (const exercise of onlyVoice?[exerciseRecordings]:process.argv.includes('--segments')?[exerciseSegments,exerciseSound]:[exerciseOnboarding,exerciseRecordings,exerciseDesktop, exerciseCard, exerciseComments, exerciseBatchDraft, exerciseSegments, exerciseSound, exerciseGesture, exerciseWorks, exercisePreparation, exerciseShotNames]) {
     if (interrupted) throw interrupted;
     step=exercise.name;
     try { await exercise(page, project); }

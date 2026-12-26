@@ -1989,13 +1989,16 @@ window.__ModuleLoader__.load({
       const quality=review&&(!e.versionId||e.versionId===project.versionId)&&
         review.directionId===project.direction?.id&&review.shotPlanId===project.shotPlan?.id?review:null;
       const needed=quality?.verdict==='needs_playback';
+      const flagged=new Set(quality?.verdict==='revise'?(e.playbackReviews??[])
+        .filter(row=>row.evidenceRun===quality.evidenceRun&&row.verdict==='revise').map(row=>row.window):[]);
+      const browsable=!!((needed||flagged.size)&&quality.policy>=2&&quality.windows?.length);
       const outstanding=[];
-      if(needed&&quality.policy>=2)quality.windows?.forEach((_,index)=>{
-        if(!e.confirmedWindows?.[index])outstanding.push(index);
+      if(browsable)quality.windows.forEach((_,index)=>{
+        if(!e.confirmedWindows?.[index]&&!flagged.has(index))outstanding.push(index);
       });
       const waitingPlayback=needed&&(quality.policy>=2?outstanding.length>0:
         !(e.artReview?.verdict==='pass'&&e.artReview.scope==='playback'&&e.artReview.reviewedAt>=quality.recordedAt));
-      return {quality,outstanding,waitingPlayback};
+      return {quality,outstanding,waitingPlayback,browsable};
     }
 
     function playbackTarget(project,quality,indices,shot){
@@ -2044,11 +2047,13 @@ window.__ModuleLoader__.load({
       const repair=project.repair?.active;
       const direction=project.direction;
       const waitingTrial=project.shotPlan?.prototypeRisk&&direction?.risk?.shotPlanId!==project.shotPlan.id;
-      const {quality,waitingPlayback,outstanding}=playbackState(project);
+      const {quality,waitingPlayback,outstanding,browsable}=playbackState(project);
+      // Keep unfinished text in this player only. A new cut or review gets a fresh session.
+      const reviewKey=JSON.stringify([id,project.versionId,quality?.evidenceRun,quality?.recordedAt]);
+      const segmentSession=React.useMemo(()=>({notes:{}}),[reviewKey]);
       const focus=typeof reviewing==='object'?reviewing:null;
-      const queue=!focus?outstanding:
-        focus.version===project.versionId&&focus.run===quality?.evidenceRun&&focus.recordedAt===quality?.recordedAt?
-          outstanding.filter(i=>focus.index==null||i===focus.index):[];
+      const sameReview=!focus||focus.version===project.versionId&&focus.run===quality?.evidenceRun&&
+        focus.recordedAt===quality?.recordedAt;
       const frames=evidence?.samples??[];
       const thumbnail=project.thumbnail??frames[Math.floor(frames.length/2)];
       const cover=ready&&!previous?desktopUrl(api+'/delivery/'+project.versionId+'/poster'):undefined;
@@ -2080,28 +2085,30 @@ window.__ModuleLoader__.load({
         return ()=>clearTimeout(timer);
       },[nextVersion,project.versionId]);
 
-      async function command(action,extra){
-        const playbackReceipt=action==='prototype-played';
-        if(!playbackReceipt&&busy)return;
-        if(!playbackReceipt){setBusy(action);setMessage('');}
+      async function command(action,extra,signal){
+        // A clip read belongs to its player. Switching segments cancels only
+        // that read, never a decision already being saved for another window.
+        const background=action==='prototype-played'||action==='review-clip'&&extra.qualityRun!=null;
+        if(!background&&busy)return;
+        if(!background){setBusy(action);setMessage('');}
         let wait=false;
         try{
-          const result=await send(api+'/'+action,{data:{revision:project.revision,versionId:project.versionId,...extra}});
-          if(!playbackReceipt&&result?.versionId&&result.versionId!==project.versionId&&
+          const result=await send(api+'/'+action,{signal,data:{revision:project.revision,versionId:project.versionId,...extra}});
+          if(!background&&result?.versionId&&result.versionId!==project.versionId&&
              (!result.projectId||result.projectId===id)&&!['review-clip','duplicate','render'].includes(action)){
             wait=true;setNextVersion(result.versionId);
           }
           if(action==='quality-playback'&&result&&activeVersion.current===project.versionId)
-            setReceipt({version:project.versionId,text:extra.verdict==='pass'?'已保留这段':'已标记为需要调整'});
+            setReceipt({version:project.versionId,text:clock(quality.windows[extra.window].from)+(extra.verdict==='pass'?' 已保留':' 已标记为需要调整')});
           if(!['review-clip','av-review','reference-review','reference-cuts','delete'].includes(action))refresh?.();
           return result;
         }catch(error){
-          if(action==='review-clip'||playbackReceipt)return {reviewError:error.message};
+          if(action==='review-clip'||background)return {reviewError:error.message};
           if(action==='render'&&activeVersion.current!==project.versionId)return;
           if(action==='render')refresh?.();
           setMessage(action==='render'?filmProblem(error.message):error.message);
         }
-        finally{if(!playbackReceipt&&!wait)setBusy('');}
+        finally{if(!background&&!wait)setBusy('');}
       }
       function revise(review){
         const time=review?.at??videoRef.current?.currentTime??playTime;
@@ -2173,7 +2180,7 @@ window.__ModuleLoader__.load({
       const userChoice=awaitingChoice||waitingPlayback;
       const hasSegments=!!(outstanding.length||fixes.length)&&!repair&&!awaitingChoice;
       const needsViewer=userChoice||hasSegments||repair||(!ready&&!canPrepare&&evidence?.issues?.length);
-      const reviewStage=!!reviewing&&!repair&&!fixes.length&&!choosing&&queue.length>0;
+      const reviewStage=!!reviewing&&sameReview&&!repair&&!choosing&&browsable;
       const currentShot=project.production?.shots?.find(s=>playTime>=s.from&&playTime<s.to);
       const closeReview=()=>setReviewing(false);
       const localTarget=initialShot?.id&&hasSegments&&!choosing?
@@ -2182,7 +2189,7 @@ window.__ModuleLoader__.load({
         if(playing)seek(playTime);
         setReviewing(localTarget?.review||true);
       };
-      useEffect(()=>{if(!needsViewer||(focus&&!reviewStage))closeReview();},[needsViewer,focus,reviewStage]);
+      useEffect(()=>{if(!reviewStage&&(!needsViewer||focus))closeReview();},[needsViewer,focus,reviewStage]);
       const mayModify=!previous&&(sessionId||creationButton());
       const [restoreId,setRestoreId]=useState(null);
       const changes=project.production?.changes??[];
@@ -2240,7 +2247,7 @@ window.__ModuleLoader__.load({
                   muted(project.shotPlan.prototypeRisk.question)):
                   direction&&(choosing||needsClip||(waitingPlayback&&!(quality?.policy>=2)))?h(DirectionReview,{key:['direction',project.versionId,direction.id,direction.comparison?.key,direction.prototype?.evidenceRun].join('-'),versionId:project.versionId,direction,quality,
                   waitingPlayback:waitingPlayback&&!(quality?.policy>=2),busy,command}):null,
-                outstanding.length?h(PlaybackQueue,{key:[project.versionId,quality.evidenceRun,quality.recordedAt].join('-'),evidence,quality,outstanding,busy,command}):null,
+                outstanding.length?h(PlaybackQueue,{key:reviewKey,session:segmentSession,project,api,evidence,quality,outstanding,busy,command}):null,
                 fixes.length?h('section',{className:'px-fix-list'},muted('以下片段需要调整'),
                   fixes.map((item,i)=>{
                     const shot=project.production?.shots?.find(s=>item.at>=s.from&&item.at<s.to);
@@ -2287,8 +2294,8 @@ window.__ModuleLoader__.load({
             !previous&&(scene?.stage3d||scene?.model3d)?h(Button,{tone:'quiet',onClick:inspect},icon('sculpture',16),'查看模型'):null,
             canRestore?h(Button,{tone:'quiet',disabled:!!busy,onClick:()=>{if(playing)seek(playTime);setRestoreId(earlier.id);}},
               busy==='restore'?'恢复中…':'恢复此版'):null,
-            !previous&&!compact&&!early&&!reviewing&&needsViewer?h(Button,{tone:'quiet',disabled:!!busy||processing,onClick:viewSegments},
-              choosing?'选择画面':localTarget?'回看这段':outstanding.length?'回看片段':repair?'查看改动':'查看片段'):null,
+            !previous&&!compact&&!early&&!reviewing&&(needsViewer||browsable&&!ready)?h(Button,{tone:'quiet',disabled:!!busy||processing,onClick:viewSegments},
+              choosing?'选择画面':localTarget?'回看这段':browsable&&!repair?'回看片段':repair?'查看改动':'查看片段'):null,
             previous?h(ExportFile,{key:selected.id,primary:true,url:movieSource,name:movieName({...project,edition:selected.edition},'-上一版')},icon('download',16),'下载上一版'):
             early&&!ready?null:
             processing&&!savedFile?h(Button,{tone:'primary',disabled:true},'正在导出…'):
@@ -2310,14 +2317,14 @@ window.__ModuleLoader__.load({
           !ready&&!previous&&hasActivity?h('div',{className:'px-progress',role:'status'},
             h('progress',{'aria-label':'制作进度'}),muted(productionStatus(project).flag)):null,
         errorLine(message||(!previous&&!processing&&retrying?filmProblem(job.error):'')),
-        !previous&&receipt?.version===project.versionId?h('div',{role:'status',className:'px-muted'},receipt.text):null,
+        !previous&&!reviewStage&&receipt?.version===project.versionId?h('div',{role:'status',className:'px-muted'},receipt.text):null,
         !reviewing&&!previous&&initialShot?.status==='rework'&&currentShot?.id===initialShot.id&&currentShot.issue?
           h('p',{className:'px-review-reason',role:'status'},currentShot.issue):null,
         previous&&compact||ready&&livePreview?h('div',{className:'px-stage-bar px-toolbar'},
           previous?h(Button,{tone:'quiet',onClick:()=>switchView('current')},icon('back',14),'返回当前作品'):
           h(Button,{tone:'quiet',onClick:()=>switchView('movie')},'重试播放成片')):null,
-        reviewStage?h(PlaybackQueue,{key:[project.versionId,quality.evidenceRun,quality.recordedAt].join('-'),evidence,quality,outstanding:queue,busy,command,
-          stage:{api,ratio,close:closeReview}}):null,
+        reviewStage?h(PlaybackQueue,{key:reviewKey,session:segmentSession,project,api,evidence,quality,outstanding,busy,command,
+          stage:{initialIndex:focus?.index,ratio,close:closeReview}}):null,
         h('div',{className:'px-studio-layout px-focus-layout px-watch',style:reviewStage?{display:'none'}:undefined},
           h('section',{className:'px-studio-stage',style:{'--px-screen-ratio':Math.max(1,ratio)},'aria-label':'画布与播放'},
             failure&&!livePreview?h('div',{className:'px-actions'},muted(failure),h(Button,{onClick:()=>switchView('live')},'重新加载预览')):null,
@@ -2566,67 +2573,119 @@ window.__ModuleLoader__.load({
         windows.length?muted('请在原对话里确认要保留的片段。'):null);
     }
 
-    function PlaybackQueue({evidence,quality,outstanding,busy,command,stage}){
-      const index=outstanding[0];
-      const item=quality.windows[index];
-      const count=quality.windows.length;
-      const action=item.shotId&&quality.audience?.find(q=>q.shotId===item.shotId&&q.mode==='action'&&q.question===item.observation);
-      if(stage){
-        const sample=evidence.samples?.filter(f=>f.time>=item.from&&f.time<item.to&&f.image)
-          .sort((a,b)=>Math.abs(a.time-item.at)-Math.abs(b.time-item.at))[0];
-        const poster=sample&&desktopUrl(stage.api+'/evidence/'+evidence.versionId+'/'+sample.image);
-        const region=action?.proof?.region??action?.recheck?.first?.proof?.region;
-        const cx=region&&region[0]+region[2]/2;
-        const where=!region?'画面':cx<.38?'画面左侧':cx>.62?'画面右侧':'画面中间';
-        const question=item.pictureCheck?'动作前后发生了什么？最后的结果看得清吗？':
-          item.actionCheck?'哪个动作改变了画面？机位不变时，能看清结果吗？':
-          item.taste?.kind==='layout-repeat'?'机位没变，能看清这一段发生了什么吗？':
-          action?'看'+where+'，对照周围不动的物体，前后有什么变化？':item.observation;
-        return h(PlaybackWindow,{key:index,window:item,index,evidence,quality,busy,command,question,
-          stage:{...stage,poster,left:outstanding.length}});
+    // The timeline is chronological. Playback tokens and decisions always use
+    // the original window index, including overlapping picture and sound checks.
+    function PlaybackQueue({session,project,api,evidence,quality,outstanding,busy,command,stage}){
+      const order=quality.windows.map((_,i)=>i).sort((a,b)=>quality.windows[a].from-quality.windows[b].from);
+      const [selected,select]=useState(()=>({
+        index:session.index??stage?.initialIndex??order.find(i=>outstanding.includes(i))??order[0],auto:false}));
+      const [drafts,setDrafts]=useState(()=>Object.fromEntries(
+        Object.entries(session.notes).map(([i,note])=>[i,{note}])));
+      const clips=useRef(new Map());
+      const rail=useRef(null),playerRoot=useRef(null),saving=useRef(null);
+      const index=order.includes(selected.index)?selected.index:order[0];
+      const position=order.indexOf(index),item=quality.windows[index];
+      const current=drafts[index]??{};
+      const update=patch=>setDrafts(rows=>({...rows,[index]:{...rows[index],...patch}}));
+      const decisions=new Map((evidence.playbackReviews??[]).filter(row=>row.evidenceRun===quality.evidenceRun)
+        .map(row=>[row.window,row]));
+      const decision=i=>drafts[i]?.saved??(!outstanding.includes(i)?decisions.get(i)??{verdict:'pass'}:null);
+      const saved=decision(index);
+      const label=i=>decision(i)?.verdict==='revise'?'待调整':decision(i)?'已保留':
+        drafts[i]?.note?.trim()?'有草稿':drafts[i]?.played?'已看完':'';
+      const rows=order.map((i,n)=>{
+        const w=quality.windows[i],at=w.at??(w.from+w.to)/2;
+        const shot=project.production?.shots?.find(s=>at>=s.from&&at<s.to);
+        const sample=evidence.samples?.reduce((best,s)=>s.image&&s.time>=w.from&&s.time<w.to&&
+          (!best||Math.abs(s.time-at)<Math.abs(best.time-at))?s:best,null)??shot?.sample;
+        const image=sample?.image&&desktopUrl(api+'/evidence/'+project.versionId+'/'+sample.image);
+        const title=shot?.title||'片段 '+(n+1);
+        return {i,title,image,mode:w.viewerMode==='sound'?'有声':w.viewerMode==='silent'?'静音':''};
+      });
+      useLayoutEffect(()=>{
+        session.index=index;
+        const row=rail.current,active=row?.children[position];
+        if(!active)return;
+        const reveal=()=>{
+          if(active.offsetLeft<row.scrollLeft||active.offsetLeft+active.offsetWidth>row.scrollLeft+row.clientWidth)
+            row.scrollLeft=Math.max(0,active.offsetLeft-(row.clientWidth-active.offsetWidth)/2);
+        };
+        reveal();
+        const observer=new ResizeObserver(reveal);
+        observer.observe(row);
+        return ()=>observer.disconnect();
+      },[session,index,position]);
+      function jump(n,focus=false){
+        if(!rows[n])return;
+        const playing=n===position&&playerRoot.current?.querySelector('video');
+        if(playing){
+          playing.currentTime=0;
+          playing.play().catch(()=>{});
+        }else select({index:rows[n].i,auto:true});
+        if(focus)rail.current?.children[n]?.querySelector('button')?.focus({preventScroll:true});
       }
-      return h('div',{className:'px-check-queue'},
-        h('div',{className:'px-section-heading',role:'status'},
-          h('span',null,count>1?`已确认 ${count-outstanding.length} / ${count} 段`:'最后一段'),h('span',null,shotRange(item))),
-        h(PlaybackWindow,{key:index,window:item,index,evidence,quality,busy,command,
-          question:action?'静音看一遍，画面里发生了什么变化？':item.observation}));
-    }
-
-    function PlaybackWindow({window,index,evidence,quality,busy,command,question,stage}){
-      const [played,setPlayed]=useState(null);
-      const [note,setNote]=useState('');
-      const [attempt,setAttempt]=useState(0);
-      const result=evidence.confirmedWindows?.[index];
-      const record=async verdict=>{
-        const accepted=await command('quality-playback',{run:quality.evidenceRun,window:index,verdict,note,playback:played});
-        if(!accepted){setPlayed(null);setAttempt(n=>n+1);}
-      };
-      const pending=!result&&quality.verdict==='needs_playback';
-      const player=pending?h(ReviewWindow,{key:attempt,...window,stage,busy,command,qualityRun:quality.evidenceRun,windowIndex:index,onPlayed:setPlayed}):null;
-      const prompt=window.viewerMode==='sound'?'这段声音听起来自然吗？':
-        window.focusHandoff?'切换前后，你的目光从哪里移到了哪里？':window.viewerMode==='silent'?'画面里发生了什么变化？':'这一段看起来自然吗？';
-      const disabled=!!busy||!played||!note.trim();
-      const form=h('section',{className:'px-native-review'},
-        stage?h('p',null,question&&question.length<=35?question:prompt):h('p',null,question||`${window.from.toFixed(2)}–${window.to.toFixed(2)} 秒 · ${window.observation}`),
-        result?muted('本段已确认 · '+result):null,
-        stage?null:player,
-        pending&&(stage||played)?h(React.Fragment,null,
-          h('label',null,stage?null:window.viewerMode==='silent'?'你看到了什么？':'你看到或听到了什么？',
-            h('textarea',{rows:2,'aria-label':'片段反馈',disabled:!played||!!busy,
-              placeholder:played?'写一句感受，再选择保留或调整':'播放完这段后，写一句感受',
-              maxLength:600,value:note,onChange:event=>setNote(event.target.value)})),
+      function move(e){
+        const n={ArrowLeft:position-1,ArrowRight:position+1,Home:0,End:order.length-1}[e.key];
+        if(n===undefined)return;
+        e.preventDefault();e.stopPropagation();
+        jump(n,true);
+      }
+      async function record(verdict){
+        if(busy||saving.current!==null||!current.played||saved)return;
+        saving.current=index;
+        const note=current.note?.trim()??'';
+        let result;
+        try{
+          result=await command('quality-playback',{run:quality.evidenceRun,window:index,verdict,note,playback:current.played});
+        }finally{saving.current=null;}
+        if(!result){
+          clips.current.delete(index);
+          update({played:null,retry:(current.retry??0)+1});
+          return;
+        }
+        delete session.notes[index];
+        update({saved:{verdict,note}});
+        const next=[...order.slice(position+1),...order.slice(0,position)].find(i=>!decision(i));
+        // A save can finish after the viewer has already switched segments.
+        if(next!==undefined)select(prev=>prev.index===index?{index:next,auto:false}:prev);
+      }
+      const row=rows[position];
+      const player=h(ReviewWindow,{key:index+'-'+(current.retry??0),from:item.from,to:item.to,viewerMode:item.viewerMode,
+        busy,command,qualityRun:quality.evidenceRun,windowIndex:index,onPlayed:proof=>update({played:proof}),
+        autoOpen:selected.auto,clips:clips.current,stage:stage&&{poster:row.image}});
+      const controls=saved?h('div',{className:'px-segment-receipt',role:'status'},h('strong',null,label(index)),saved.note):
+        h('div',{className:'px-segment-notes'},
+          h('textarea',{key:index,rows:1,'aria-label':'片段反馈',placeholder:'补充意见（选填）',maxLength:600,
+            disabled:saving.current===index,value:current.note??'',onChange:e=>{
+              const note=e.target.value;
+              session.notes[index]=note;
+              update({note});
+            }}),
           h('div',{className:'px-actions'},
-            h(Button,{tone:'quiet',disabled,onClick:()=>record('revise')},'需要调整'),
-            h(Button,{disabled,onClick:()=>record('pass')},'保留这段'))):
-          null);
-      if(!stage)return form;
-      return h('div',{className:'px-studio-layout px-focus-layout px-review-stage'},
-        h('section',{className:'px-studio-stage','aria-label':'片段播放',style:{'--px-ratio':stage.ratio}},player),
-        h('section',{className:'px-review-inline','aria-label':'视频片段'},
-          h('header',{className:'px-section-heading'},
-            h('strong',{role:'status'},'回看 ',shotRange(window),stage.left>1?' · 剩 '+stage.left+' 段':''),
-            h(Button,{tone:'quiet',onClick:stage.close},icon('back',14),'返回整片')),
-          h('div',{className:'px-check-queue'},form)));
+            h(Button,{tone:'quiet',disabled:!!busy||!current.played,onClick:()=>record('revise')},'需要调整'),
+            h(Button,{tone:'primary',disabled:!!busy||!current.played,onClick:()=>record('pass')},'保留这段')));
+      const timeline=h('section',{className:'px-review-inline px-segments','aria-label':'视频片段'},
+        h('header',{className:'px-segment-heading'},
+          stage?h(Button,{tone:'quiet',onClick:stage.close},icon('back',14),'返回整片'):null,
+          h('span',{role:'status'},(position+1)+' / '+order.length+' · '+shotRange(item)),
+          order.length>1?h('div',{className:'px-segment-step'},
+            h(Button,{tone:'quiet','aria-label':'上一段',title:'上一段',disabled:!position,onClick:()=>jump(position-1)},icon('prev',15)),
+            h(Button,{tone:'quiet','aria-label':'下一段',title:'下一段',disabled:position===order.length-1,onClick:()=>jump(position+1)},icon('next',15))):null),
+        order.length>1?h('nav',{className:'px-mt-scenes',ref:rail,'aria-label':'片段时间线',onKeyDown:move},
+          rows.map(({i,title,image,mode},n)=>{
+            const w=quality.windows[i],state=label(i);
+            const description=[title,shotRange(w),mode,state].filter(Boolean).join(' · ');
+            return h('div',{key:i,className:'px-mt-clip'},
+              h('button',{type:'button',title:description,'aria-label':'播放第 '+(n+1)+' 段，'+description,
+                'aria-pressed':index===i,tabIndex:index===i?0:-1,onClick:()=>jump(n)},
+                image?h('img',{alt:'',loading:'lazy',src:image,onError:e=>{e.currentTarget.hidden=true;}}):null,
+                h('span',null,clock(w.from),state||mode?h('small',{'data-mark':decision(i)?.verdict},state||mode):null),
+                h('strong',null,title)));
+          })):null,
+        controls);
+      return stage?h('div',{className:'px-studio-layout px-focus-layout px-review-stage',style:{'--px-ratio':stage.ratio}},
+        h('section',{ref:playerRoot,className:'px-studio-stage','aria-label':'片段播放'},player),timeline):
+        h('div',{ref:playerRoot,className:'px-check-queue'},player,timeline);
     }
 
     function audioMatches(player,mode){
@@ -2661,8 +2720,9 @@ window.__ModuleLoader__.load({
         }};
     }
 
-    function ReviewWindow({from,to,busy,command,onPlayed,candidateId,viewerMode,prototypeReview,qualityRun,windowIndex,stage}){
-      const [clip,setClip]=useState(null);
+    function ReviewWindow({from,to,busy,command,onPlayed,candidateId,viewerMode,prototypeReview,qualityRun,windowIndex,stage,autoOpen,clips}){
+      const [clip,setClip]=useState(()=>clips?.get(windowIndex)??null);
+      const request=useRef(null),video=useRef(null);
       viewerMode=viewerMode??clip?.viewerMode;
       const path=clip?.mediaPath;
       const [error,setError]=useState('');
@@ -2671,8 +2731,37 @@ window.__ModuleLoader__.load({
       const uninterrupted=useRef(false),acknowledged=useRef(false);
       const [retryMode,setRetryMode]=useState(null);
       const media=useMedia(path?desktopUrl(path):null);
-      if(media.src)return h('div',{className:'px-clip-review'},h('video',{src:media.src,controls:true,playsInline:true,
-        'aria-label':'视频片段',width:420,autoPlay:!!candidateId||!!qualityRun&&viewerMode==='silent',...reviewPlaybackEvents(uninterrupted,viewerMode,clip.normalSpeed,()=>setError(''),setRetryMode),onEnded:event=>{
+      async function open(){
+        if(request.current)return;
+        const ctrl=new AbortController();
+        request.current=ctrl;
+        setError('');setOpening(true);
+        try{
+          const result=await command('review-clip',{from,to,...(candidateId&&{candidateId}),...(prototypeReview&&{prototypeReview,viewerMode}),
+            ...(qualityRun&&{qualityRun,window:windowIndex})},ctrl.signal);
+          if(ctrl.signal.aborted)return;
+          if(result?.reviewError)setError(result.reviewError);
+          if(result?.mediaPath){
+            clips?.set(windowIndex,result);
+            setClip(result);
+          }
+        }finally{
+          if(request.current===ctrl){request.current=null;setOpening(false);}
+        }
+      }
+      useLayoutEffect(()=>()=>{
+        const ctrl=request.current;
+        request.current=null;
+        ctrl?.abort();
+      },[]);
+      useEffect(()=>{if(autoOpen&&!clip&&!busy&&!error)void open();},[autoOpen,clip,busy,error]);
+
+      useLayoutEffect(()=>{
+        const node=video.current;
+        return ()=>node?.pause();
+      },[media.src]);
+      if(media.src)return h('div',{className:'px-clip-review'},h('video',{ref:video,src:media.src,controls:true,playsInline:true,
+        'aria-label':'视频片段',width:420,autoPlay:!!candidateId||!!qualityRun&&(autoOpen||viewerMode==='silent'),...reviewPlaybackEvents(uninterrupted,viewerMode,clip.normalSpeed,()=>setError(''),setRetryMode),onEnded:event=>{
         const player=event.currentTarget,{played,duration}=player;
         let seconds=0;
         for(let index=0;index<played.length;index++)seconds+=played.end(index)-played.start(index);
@@ -2687,7 +2776,7 @@ window.__ModuleLoader__.load({
               else{acknowledged.current=false;setError(receipt?.reviewError||'观看记录未保存，请重新打开本段。');setClip(null);}
             });
           }else if(!prototypeReview)onPlayed?.(proof);
-        }else if(onPlayed&&!retryMode)setError('重新完整播放这一段后，就能提交意见。');
+        }else if(onPlayed&&!retryMode)setError('请从头完整播放这段，再选择保留或调整。');
         if(repeat){player.currentTime=0;player.play().catch(()=>{});}
       }}),errorLine(error),h('div',{className:'px-clip-controls'},h('label',null,
         h('input',{type:'checkbox',checked:repeat,onChange:e=>setRepeat(e.target.checked)}),'循环本段'),
@@ -2703,16 +2792,12 @@ window.__ModuleLoader__.load({
             viewerMode==='silent'?'静音观察动作':'带声播放后记录答案'):null,
         clip.checks?.replayedFromStart?muted('跳帧结果有差异，本段已从片头顺序重算。'):null));
       const loading=path&&!media.error;
-      const trigger=loading?muted('正在加载片段…'):h(Button,{disabled:!!busy||opening,tone:qualityRun?'primary':'quiet',onClick:async()=>{
-        setError('');setOpening(true);
-        try{
-          const result=await command('review-clip',{from,to,...(candidateId&&{candidateId}),...(prototypeReview&&{prototypeReview,viewerMode}),...(qualityRun&&{qualityRun,window:windowIndex})});
-          if(result?.reviewError)setError(result.reviewError);
-          if(result?.mediaPath)setClip(result);
-        }finally{setOpening(false);}
+      const trigger=loading?muted('正在加载片段…'):h(Button,{disabled:!!busy||opening,tone:qualityRun?'primary':'quiet',onClick:()=>{
+        if(media.error){clips?.delete(windowIndex);setClip(null);}
+        void open();
       }},opening?'正在准备片段…':qualityRun?(viewerMode==='silent'?'静音播放':viewerMode==='sound'?'打开有声片段':'打开片段'):candidateId?'播放片段':'打开片段');
       return h(React.Fragment,null,errorLine(error||media.error),stage?h('div',{className:'px-review-cover'},
-        stage.poster?h('img',{src:stage.poster,alt:'当前片段预览'}):null,trigger):trigger);
+        stage.poster?h('img',{src:stage.poster,onError:e=>{e.currentTarget.hidden=true;},alt:'当前片段预览'}):null,trigger):trigger);
     }
 
     function RepairReview({project,api,busy,command,onRevise}){
@@ -3782,7 +3867,6 @@ window.__ModuleLoader__.load({
 .px-review-cover .px-button,.px-review-cover .px-muted{position:relative;border-radius:99px;background:#121317e8;color:#fff;padding:10px 20px}
 .px-review-stage .px-clip-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
 .px-review-stage .px-clip-controls .px-muted{margin:0}
-.px-review-stage .px-check-queue textarea{width:100%;margin-top:6px}
 .px-fix-list{display:grid;gap:9px;min-width:0}
 .px-fix-list button[aria-pressed]{display:grid;text-align:left;gap:5px;color:var(--px-fg);background:var(--px-soft);padding:12px 13px;line-height:1.55;border:0;border-radius:12px}
 .px-fix-list button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--px-arc)}
@@ -3790,10 +3874,6 @@ window.__ModuleLoader__.load({
 .px-fix-list strong{font-size:var(--px-copy)}
 .px-fix-list span{font-size:var(--px-note);color:var(--px-muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .px-fix-list button[aria-pressed=true] span{display:block}
-.px-check-queue .px-section-heading{font-size:var(--px-note);color:var(--px-muted);font-variant-numeric:tabular-nums}
-.px-check-queue .px-native-review{display:grid;gap:12px;margin:0;min-width:0}
-.px-check-queue .px-native-review p{font-size:var(--px-copy);color:var(--px-fg);line-height:1.65;margin:0}
-.px-check-queue .px-actions{justify-content:flex-end}
 .px-check-queue .px-clip-controls{display:flex;gap:6px;flex-wrap:wrap}
 .px-check-queue .px-clip-controls .px-muted{width:100%;margin:0}
 .px-dock-body .px-native-timeline>.px-native-review{margin:0;border-top:1px solid var(--px-line);padding-top:9px}
@@ -4053,19 +4133,41 @@ window.__ModuleLoader__.load({
 .px-frame-notes+.px-timeline .px-mt-clip>button{padding-block:5px}
 .px-frame-notes+.px-timeline :is(.px-waveform,.px-filmstrip){height:32px}
 .px-review-inline{margin-inline:auto;width:min(100%,760px);display:grid;gap:12px}
-.px-review-inline>.px-button{justify-self:start}
+.px-studio-shell .px-review-inline>.px-button{justify-self:start;width:auto;white-space:nowrap}
 .px-review-reason{margin:0 0 10px;font-size:var(--px-note);line-height:1.5;color:var(--px-muted);overflow-wrap:anywhere}
-.px-root .px-review-stage{grid-template-columns:minmax(0,1fr);gap:12px;align-items:center}
-.px-review-inline>.px-section-heading{flex-wrap:wrap;gap:4px;font-size:var(--px-note)}
-.px-review-inline>.px-section-heading .px-button{width:auto;white-space:nowrap;flex:none}
-.px-review-stage .px-review-inline,.px-review-stage .px-studio-stage{min-width:0}
-.px-review-stage .px-check-queue .px-native-review{gap:6px}
-.px-review-stage .px-check-queue textarea{min-height:58px;margin:0;resize:vertical}
-.px-review-stage .px-clip-controls{margin-top:6px;gap:6px 12px}
-.px-review-stage .px-review-cover,.px-review-stage .px-clip-review video{max-height:max(150px,100dvh - 468px)}
-@container(min-width:660px){
-  .px-root .px-review-stage{grid-template-columns:minmax(0,1.18fr) minmax(276px,1fr);gap:22px}
-  .px-review-stage .px-review-cover,.px-review-stage .px-clip-review video{max-height:max(200px,100dvh - 280px)}
+.px-root .px-review-stage{--px-view-height:max(175px,100dvh - 406px);margin-inline:auto;gap:8px;
+  grid-template-columns:minmax(0,1fr);width:min(100%,max(808px,calc(var(--px-view-height)*var(--px-ratio))));max-width:1180px}
+.px-review-stage .px-studio-stage{min-width:0}
+.px-review-stage .px-review-cover,.px-review-stage .px-clip-review video{
+  max-height:var(--px-view-height);width:min(100%,calc(var(--px-view-height)*var(--px-ratio)));margin-inline:auto}
+.px-review-stage .px-clip-controls{width:min(100%,calc(var(--px-view-height)*var(--px-ratio)));margin:4px auto 0;gap:4px 12px;font-size:var(--px-note);color:var(--px-muted)}
+.px-review-inline.px-segments{min-width:0;width:100%;grid-template-columns:minmax(0,1fr);gap:8px}
+.px-segment-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:3px 8px;
+  font-size:var(--px-note);color:var(--px-muted);font-variant-numeric:tabular-nums}
+.px-segment-heading>span{white-space:nowrap}
+.px-studio-shell .px-segments .px-button{flex:none;white-space:nowrap}
+.px-studio-shell .px-segment-heading>.px-button{padding-inline:3px 9px;color:var(--px-fg)}
+.px-segment-step{display:flex;gap:3px}
+.px-segment-step .px-button{padding:6px 9px}
+.px-segments .px-mt-scenes{min-width:0}
+.px-segments .px-mt-clip{flex-basis:128px}
+.px-segments .px-mt-clip>button{padding:7px 9px}
+.px-segments .px-mt-clip img{margin:0}
+.px-segments .px-mt-clip span{white-space:nowrap;display:flex;align-items:baseline;min-width:0}
+.px-segments .px-mt-clip small{margin-left:5px;font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.px-segments small[data-mark=pass]{color:var(--px-arc)}
+.px-segments small[data-mark=revise]{color:var(--px-danger)}
+.px-segment-receipt,.px-segment-notes{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;font-size:var(--px-note)}
+.px-segment-receipt{min-height:36px;overflow-wrap:anywhere;color:var(--px-muted)}
+.px-segment-receipt strong{color:var(--px-fg)}
+.px-segment-notes .px-actions{margin-left:auto}
+.px-root .px-segment-notes textarea{flex:1 1 200px;min-width:0;min-height:36px;max-height:96px;resize:vertical;
+  field-sizing:content;padding:8px 11px;line-height:1.4;border-radius:10px}
+@container(max-width:460px){
+  .px-root .px-review-stage{--px-view-height:max(150px,100dvh - 458px)}
+  .px-segment-heading{gap:2px;font-size:12px}
+  .px-segment-step .px-button{padding-inline:6px}
+  .px-root .px-segment-notes textarea{flex-basis:100%}
 }
 .px-studio-shell:has(.px-review-inline) .px-monitor{max-height:55dvh}
 .px-root .px-transport-bar input[type=range]{min-width:40px}

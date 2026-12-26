@@ -112,3 +112,63 @@ test('原生导出先取得字幕时序证据，过短参考值要求连续播�
     assert.equal((await tools.get('pixeloop_quality_review')(state)).issues[0].timingKind,'reading-window');
   }finally{await backend.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('分段回看可乱序、留空和多次标记，未播放与已退回的片段不能算作通过',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'pixeloop-review-windows-'));
+  const backend=new NativeComposition({root});
+  try{
+    const project=await backend.create({title:'四个片段',brief:'顺序可选'});
+    const {mkdir,writeFile}=await import('node:fs/promises');
+    const dir=backend.evidenceDir(project.projectId,project.versionId);
+    await mkdir(dir,{recursive:true});
+    const run='capture',windows=[0,1,2,3].map(from=>({from,to:from+.4,at:from+.2,observation:'看动作'}));
+    const qualityReview={policy:qualityPolicy,capturePolicy,evidenceRun:run,verdict:'needs_playback',windows,recordedAt:1,issues:[]};
+    const store=review=>writeFile(join(dir,'latest.json'),JSON.stringify({capturePolicy,run,qualityReview:review}));
+    const read=()=>backend.readEvidence(project.projectId,project.versionId);
+    const open=window=>backend.openQualityPlayback({...project,window,run,...windows[window]});
+    backend.renderReviewClip=async(_id,versionId,from,to)=>({versionId,filename:'view.mp4',checks:{decode:true,from,to,fps:10,frames:4}});
+    await store({...qualityReview,verdict:'revise'});
+    await assert.rejects(open(0),/审看片段/);
+    await store(qualityReview);
+    const clips=await Promise.all(windows.map((_,i)=>open(i)));
+    const proof=token=>({token,ended:true,position:.4,duration:.4,ranges:[[0,.4]]});
+    const decide=(window,verdict,note,playback=proof(clips[window].playbackToken))=>
+      backend.recordQualityPlayback({...project,run,window,verdict,playback,...(note!==undefined&&{note})});
+    await delay(40);
+    await assert.rejects(decide(0,'pass','',proof(clips[1].playbackToken)),/重新打开/);
+    await assert.rejects(decide(1,'pass','',{...proof(clips[1].playbackToken),ended:false}),/从头到尾/);
+    await assert.rejects(decide(1,'pass',123),/评论/);
+    await assert.rejects(decide(1,'pass','a'.repeat(601)),/评论/);
+    await assert.rejects(decide(1,'other',''),/保留或调整/);
+    assert.equal((await read()).playbackReviews,undefined);
+    assert.equal((await decide(2,'pass')).note,'');
+    assert.deepEqual((await backend.read(project)).evidence.confirmedWindows,[null,null,true,null]);
+    assert.ok(unresolvedPlayback(await read()));
+    await assert.rejects(decide(2,'pass'),/重新打开/);
+    const blank=await decide(1,'revise','  ');
+    assert.equal(blank.note,'');
+    assert.equal((await open(2)).checks.from,2);
+    clips[1]=await open(1);
+    clips[0]=await open(0);
+    await delay(40);
+    await assert.rejects(decide(1,'pass'),/已有选择/);
+    await decide(0,'revise',' 稍慢一些 ');
+    await decide(3,'pass','结尾保留');
+    const evidence=await read();
+    assert.equal(evidence.qualityReview.verdict,'revise');
+    assert.deepEqual(evidence.qualityReview.issues.map(i=>i.from),[0,1]);
+    assert.equal(evidence.qualityReview.issues[0].observation,'稍慢一些');
+    assert.deepEqual((await backend.read(project)).evidence.confirmedWindows,[null,null,true,'结尾保留']);
+    await store({...qualityReview,recordedAt:2});
+    clips[1]=await open(1);
+    await delay(40);
+    await decide(1,'pass','   ');
+    assert.deepEqual((await backend.read(project)).evidence.confirmedWindows,[null,true,null,null]);
+    assert.ok(unresolvedPlayback(await read()));
+    for(const i of [3,2,0])clips[i]=await open(i);
+    await delay(40);
+    for(const i of [3,2,0])await decide(i,'pass');
+    assert.deepEqual((await backend.read(project)).evidence.confirmedWindows,[true,true,true,true]);
+    assert.equal(unresolvedPlayback(await read()),false);
+  }finally{await backend.close();await rm(root,{recursive:true,force:true});}
+});
