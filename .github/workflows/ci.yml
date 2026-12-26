@@ -1,0 +1,36 @@
+name: Source and distribution checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  release-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        node: ['22.18.0', '24.x']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Check entry points and installation
+        run: |
+          node --check client/desktop.js
+          node --check web/app.js
+          node --input-type=module -e "await import('./runtime/plugin.mjs')"
+          npm run test:release
+      - name: Check local export and version-bound downloads
+        run: >-
+          node --test --test-name-pattern='导出与重试不启动模型|registered MP4 render|作品库区分预览|下载不读取正在修改'
+          test/composition.test.mjs test/review-scene-schema.test.mjs test/ux-product-cost.test.mjs
+      - name: Check both distributions against this checkout
+        run: |
+          python3 scripts/release.py
+          python3 scripts/release.py --verify dist/*-GitHub.zip
+          python3 scripts/release.py --pack-npm dist
+          python3 scripts/release.py --verify-npm dist/*.tgz
+          python3 -m unittest discover -s test -p 'test_release.py'

@@ -1,0 +1,19 @@
+# Include only runtime inputs in the build context.
+**
+!Dockerfile
+!package.json
+!LICENSE
+!README.md
+!README.zh-CN.md
+!SKILL.md
+!bin/pixeloop-cli.mjs
+!client/desktop.js
+!web/*.css
+!web/*.html
+!web/*.js
+!runtime/*.m
+!runtime/*.mjs
+!runtime/*.py
+!SECURITY.md
+!NOTICE.md
+!runtime/template-examples.json

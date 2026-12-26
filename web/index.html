@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="pixeloop-token" content="%%TOKEN%%">
+  <title>Pixeloop Studio</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body data-queued-jobs="%%QUEUED_JOBS%%">
+  <header class="topbar">
+    <button class="identity" type="button" id="home" title="返回创作首页"><span class="brand-mark" aria-hidden="true"></span><strong>Pixeloop</strong><span class="product">Studio</span></button>
+    <span id="connection" class="connection"><i></i>本地连接中</span>
+    <div class="topbar-actions">
+      <nav id="quick-create" aria-label="新建独立作品" hidden>
+        <button type="button" data-start="film">视频</button>
+        <button type="button" data-start="poster">海报</button>
+        <button type="button" data-start="music">配乐</button>
+      </nav>
+      <button class="button" id="project-toggle" type="button" aria-expanded="false" aria-controls="library">项目</button>
+      <button class="button primary" id="new-native" type="button">＋ 新建</button>
+    </div>
+  </header>
+  <div class="sync-alert" id="sync-alert" hidden><span role="alert"></span><button id="retry-sync" class="text-button">重新连接</button></div>
+  <div class="sync-alert" id="env-alert" hidden><span role="status"></span><button id="retry-env" class="text-button" type="button">重新检查</button></div>
+  <div class="workspace" data-home="true">
+    <aside class="library" id="library">
+      <div class="rail-heading"><h2>项目</h2><button id="import" class="text-button" type="button" data-queue-only>导入</button></div>
+      <input id="project-search" class="project-search" type="search" placeholder="搜索项目…" aria-label="搜索项目">
+      <input id="import-file" type="file" accept="application/json,.json" hidden>
+      <div id="projects" class="projects"></div>
+      <div class="library-actions">
+        <button class="button" id="logo-studio-btn" type="button">Logo 工坊</button>
+        <button class="button" id="experience" type="button" data-queue-only>经验库</button>
+        <button class="button" id="new" type="button" data-queue-only>新建模板任务</button>
+      </div>
+    </aside>
+    <main class="workspace-main">
+      <section class="title-row">
+        <div class="title-copy"><h1 id="title">开始创作</h1><p id="subtitle">选择作品类型，项目保存在本机。</p></div>
+        <div class="toolbar">
+          <div id="stage-mode-bar" class="mode-pill" role="group" aria-label="视图切换" hidden>
+            <button type="button" id="mode-live" aria-pressed="true">实时画布</button>
+            <button type="button" id="mode-video" aria-pressed="false">成片 MP4</button>
+          </div>
+          <button class="button" id="native-undo" hidden title="撤销上一步修改（⌘Z）">撤销</button>
+          <button class="button" id="native-redo" hidden title="重做（⌘⇧Z）">重做</button>
+          <button class="button" id="native-preview" hidden title="在新标签页打开预览">全屏预览</button>
+          <button class="button primary" id="native-export" hidden>导出</button>
+          <button class="button" id="revise" hidden data-queue-only>修订镜头</button>
+          <button class="button" id="editable" hidden>工程 JSON</button>
+          <a class="button primary" id="download" hidden download>下载 MP4</a>
+        </div>
+      </section>
+      <section class="launch-grid" aria-label="开始创作">
+        <button type="button" data-start="film"><span class="launch-art film-art" aria-hidden="true"><i></i></span><strong>制作视频</strong><small>根据描述生成分镜，修改后导出 MP4</small></button>
+        <button type="button" data-start="poster"><span class="launch-art poster-art" aria-hidden="true"><i></i></span><strong>海报设计</strong><small>排版与配色，导出 SVG、PNG 或 PDF</small></button>
+        <button type="button" data-start="music"><span class="launch-art music-art" aria-hidden="true"><i></i></span><strong>独立配乐</strong><small>设定时长与氛围，试听并下载分轨</small></button>
+      </section>
+      <section class="stage" aria-label="画布与成片预览">
+        <iframe id="live-stage" class="live-stage" hidden sandbox="allow-scripts allow-same-origin" allow="autoplay" title="实时预览画布"></iframe>
+        <video id="video" controls playsinline hidden aria-label="视频预览"></video>
+        <img id="stage-thumb" class="stage-thumb" hidden alt="当前工程画面">
+        <div id="stage-empty" class="stage-empty">
+          <div class="lens" aria-hidden="true"><span></span><span></span><span></span><i></i></div>
+          <div class="empty-copy"><strong id="stage-title">正在读取项目…</strong><span id="stage-caption"></span></div>
+        </div>
+      </section>
+      <div id="preview-alert" class="sync-alert" hidden><span role="alert"></span><button id="retry-preview" class="text-button">重新加载画布</button></div>
+      <section id="empty-packs-section" class="empty-packs-section" hidden aria-label="行业场景包快速开始">
+        <div class="timeline-heading">
+          <div><h2>从行业模板开始</h2><p class="section-sub">点选模板，在本机创建带配乐的可编辑项目。</p></div>
+          <button type="button" id="empty-blank-btn" class="text-button">空白项目 →</button>
+        </div>
+        <div id="empty-packs" class="pack-grid"></div>
+      </section>
+      <section id="timeline" class="timeline" aria-label="镜头时间线">
+        <div class="timeline-heading"><h2>分镜时间线</h2><div id="time-meta" class="time-meta"></div></div>
+        <div id="transport" hidden>
+          <button class="button primary" id="play-live" type="button" disabled title="播放 / 暂停（空格）">播放</button>
+          <button class="button" id="prev-frame" aria-label="上一帧" title="上一帧（←，按住 Shift 退 1 秒）">−1 帧</button>
+          <input id="seek" type="range" min="0" step="1" value="0" aria-label="定位画面帧">
+          <button class="button" id="next-frame" aria-label="下一帧" title="下一帧（→，按住 Shift 进 1 秒）">+1 帧</button>
+          <output id="position" for="seek" aria-live="off"></output>
+          <select id="play-rate" aria-label="播放倍速" title="播放倍速"><option>0.5×</option><option selected>1×</option><option>1.25×</option><option>1.5×</option><option>2×</option></select>
+        </div>
+        <div id="native-mt" class="native-mt" hidden>
+          <div id="native-filmstrip" class="native-filmstrip" title="点击胶片条跳转播放位置" hidden></div>
+          <div id="native-playhead" class="native-playhead" aria-hidden="true"></div>
+        </div>
+        <div id="tracks" class="tracks"><span class="empty-label">创建或选择一个项目后，点击任意镜头即可跳转画布并修改内容。</span></div>
+        <div id="native-waveform" class="native-waveform" title="点击音频波形跳转播放位置" hidden></div>
+        <div id="audition" hidden>
+          <label>单轨试听<select id="audition-track"></select></label>
+          <audio id="audition-player" controls preload="metadata" aria-label="音轨试听"></audio>
+        </div>
+      </section>
+      <section id="editor" class="editor" hidden data-queue-only>
+        <div class="timeline-heading"><div><h2>修订镜头</h2><p>提交后创建独立版本，原成片可继续播放。</p></div><button id="edit-close" class="button">关闭</button></div>
+        <form id="edit-form"><div id="edits"></div><button type="submit" class="button primary">开始修订</button></form>
+      </section>
+    </main>
+    <aside class="inspection">
+      <div class="inspector-top">
+        <div class="rail-heading"><h2>项目状态</h2><span id="status" class="badge">就绪</span></div>
+        <div class="progress"><div id="bar"></div></div>
+        <p id="count">选择模板或项目开始创作</p>
+        <div class="toolbar" id="controls" hidden data-queue-only>
+          <button class="button" id="pause" hidden>暂停</button>
+          <button class="button" id="resume" hidden>继续</button>
+          <button class="button" id="cancel" hidden>取消运行</button>
+        </div>
+        <p class="error" id="run-error" role="alert" hidden></p>
+        <p class="error" id="edit-error" role="alert" hidden></p>
+      </div>
+      <div id="native-studio-dock" class="native-studio-dock" hidden></div>
+      <div class="rail-heading log-heading"><h2>版本与记录</h2><button id="clear-filter" class="text-button" hidden>查看全部</button></div>
+      <div id="activity" class="activity" aria-live="polite"><span class="empty-label">还没有制作记录。</span></div>
+      <div id="reflection" class="reflection" hidden><h2>本片经验</h2><p></p></div>
+    </aside>
+  </div>
+  <dialog id="export-dialog" class="new-dialog" aria-labelledby="export-title">
+    <div class="modal-heading"><div><h2 id="export-title">导出作品</h2><p id="export-version"></p></div><button class="button" id="export-close" aria-label="关闭">×</button></div>
+    <div id="export-content"></div>
+    <div id="export-shortcuts" class="toolbar export-shortcuts">
+      <a class="button" id="download-poster" hidden download>成片封面图</a>
+      <a class="button" id="download-gif" hidden download>GIF</a>
+      <a class="button" id="download-audio" hidden download>成片音频 M4A</a>
+      <a class="button" id="download-zip" hidden download>工程 ZIP</a>
+    </div>
+    <p class="error" id="export-error" hidden role="alert"></p>
+  </dialog>
+  <dialog id="native-dialog" class="new-dialog" aria-labelledby="native-dialog-title">
+    <div class="modal-heading"><div><h2 id="native-dialog-title">新建项目</h2><p id="creation-hint"></p></div><button id="native-dialog-close" class="button" type="button" aria-label="关闭">×</button></div>
+    <div id="creation-modes" class="mode-pill" role="group" aria-label="项目类型">
+      <button type="button" data-kind="film">视频</button>
+      <button type="button" data-kind="poster">海报设计</button>
+      <button type="button" data-kind="music">独立配乐</button>
+      <button type="button" data-kind="blank">空白项目</button>
+    </div>
+    <details id="inspiration" class="dialog-pack-block">
+      <summary>从示例开始</summary>
+      <label>示例语言<select id="prompt-language"><option value="zh">中文</option><option value="en">English</option></select></label>
+      <div id="dialog-prompts" class="pack-chips"></div>
+      <p id="director-notes" class="section-sub" role="status"></p>
+    </details>
+    <form id="native-create-form">
+      <label>标题<input name="title" required maxlength="100" placeholder="例如：春季新品发布会"></label>
+      <label><span id="brief-label">创作简报</span><textarea name="brief" required maxlength="8000" rows="3"></textarea></label>
+      <div class="form-grid" id="create-core-grid">
+        <label>画幅<select name="aspectRatio"><option value="16:9">16:9 横屏</option><option value="4:5">4:5 社媒</option><option value="9:16">9:16 竖屏</option></select></label>
+        <label>时长（秒）<input name="duration" type="number" min="1" max="180" value="10" required></label>
+        <label>配乐氛围<select name="mood"></select></label>
+        <label class="check"><input type="checkbox" name="withMusic" checked>添加配乐</label>
+      </div>
+      <details id="more-create-options" class="dialog-pack-block">
+        <summary>更多设置（风格、品牌与参数）</summary>
+        <div class="form-grid" id="create-extra-grid">
+          <label>画面风格<select name="style"></select></label>
+          <label>品牌名（可选）<input name="brandName" maxlength="60"></label>
+          <label>主色<input name="accent" type="color" value="#60a5fa"></label>
+          <label>帧率<input name="fps" type="number" min="1" max="120" value="30" required></label>
+          <label>分辨率<select name="resolution"><option value="1080p">1080p</option><option value="720p">720p</option></select></label>
+        </div>
+      </details>
+      <p class="error" id="native-form-error" hidden role="alert"></p>
+      <div class="dialog-actions"><button class="button primary" type="submit">创建项目</button></div>
+    </form>
+  </dialog>
+  <dialog id="new-dialog" class="new-dialog" data-queue-only>
+    <div class="modal-heading"><div><h2>新建作品</h2><p>创建可编辑的二维动效片。</p></div><button id="dialog-close" class="button" aria-label="关闭">×</button></div>
+    <form id="create-form">
+      <label>制作模板<select id="template" name="templateId"><option value="">自由创作</option></select></label>
+      <p id="template-summary" class="template-summary" hidden></p>
+      <details id="template-preview" hidden><summary>播放模板样片</summary><video controls playsinline preload="none" aria-label="模板样片"></video></details>
+      <label>片名<input id="input-title" name="title" required maxlength="80" placeholder="潮汐信号"></label>
+      <label>创作简报<textarea id="input-brief" name="brief" required minlength="5" maxlength="2400" rows="4" placeholder="说明观众、关键内容和希望的视觉节奏。"></textarea></label>
+      <label id="closing-label" hidden><span></span><input id="closing-line" name="closingLine" maxlength="70" disabled></label>
+      <div id="template-fields" class="template-fields" hidden></div>
+      <div class="form-grid output-grid">
+        <label>时长（秒）<input id="duration" name="duration" type="number" min="4" max="60" value="6" required></label>
+        <label>镜头数<input id="shot-count" name="shotCount" type="number" min="2" max="6" value="2" required></label>
+        <label>帧率<input id="fps" name="fps" type="number" min="12" max="60" value="30" required></label>
+        <label>分辨率<select name="resolution"><option value="1080p" selected>1080p</option><option value="720p">720p</option></select></label>
+      </div>
+      <div class="form-grid output-grid">
+        <label>视觉风格<select name="styleId"><option value="classic">经典动效</option><option value="minimal-product">极简产品</option></select></label>
+        <label>色板<select name="palette"><option value="dusk">暮紫</option><option value="tide">潮绿</option><option value="ember">余焰</option><option value="cobalt">钴蓝</option></select></label>
+        <label>声音<select id="soundtrack" name="soundtrack"><option value="pulse">合成配乐</option><option value="none">无声</option><option value="upload">上传配乐</option></select></label>
+        <label>文案语言<select name="language"><option value="zh">中文</option><option value="en">English</option></select></label>
+      </div>
+      <label id="audio-label" hidden>配乐文件<input id="audio-file" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus"></label>
+      <p class="error" id="form-error" hidden></p>
+      <div class="dialog-actions"><button type="button" class="text-button" id="sample">填入示例</button><button class="button primary" type="submit">开始制作</button></div>
+    </form>
+  </dialog>
+  <dialog id="logo-dialog" class="new-dialog logo-dialog" aria-labelledby="logo-dialog-title">
+    <div class="modal-heading"><div><h2 id="logo-dialog-title">Logo 品牌工坊</h2><p>对照浅色、深色和小尺寸效果，下载静态或动效 SVG。</p></div><button id="logo-dialog-close" class="button" type="button" aria-label="关闭">×</button></div>
+    <div class="logo-form-row">
+      <label>品牌名<input id="logo-brand-name" value="PIXELOOP" maxlength="32" placeholder="输入品牌名称"></label>
+      <label>标语（可选）<input id="logo-tagline" value="Code Every Pixel" maxlength="56" placeholder="一句话品牌主张"></label>
+      <label>品牌主色<input id="logo-accent" type="color" value="#d97706"></label>
+    </div>
+    <div id="logo-archetypes" class="chip-row"></div>
+    <div id="logo-preview-grid" class="logo-preview-grid"></div>
+    <div id="logo-downloads" class="toolbar"></div>
+  </dialog>
+  <dialog id="evidence-dialog"><div class="modal-heading"><h2>验收证据</h2><button class="button" id="evidence-close" aria-label="关闭">×</button></div><img id="evidence-image" alt="取证画面"><p id="evidence-text"></p></dialog>
+  <dialog id="experience-dialog"><div class="modal-heading"><div><h2>全局经验候选</h2><p>来自至少两部独立作品，待独立复验。</p></div><button class="button" id="experience-close" aria-label="关闭">×</button></div><div id="experience-list"></div></dialog>
+  <div id="toast" role="status" class="toast" hidden></div>
+</body>
+</html>

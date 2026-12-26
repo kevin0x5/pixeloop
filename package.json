@@ -1,0 +1,41 @@
+{
+  "name": "dsh-pixeloop",
+  "version": "0.2.0",
+  "license": "MIT",
+  "description": "From code to video — editable films, 3D animation, posters and instrumental music",
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "files": [
+    "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "LICENSE", "SECURITY.md", "NOTICE.md", "Dockerfile", ".dockerignore", "SKILL.md",
+    "REFERENCE.md", "REFERENCE.zh-CN.md", "assets/pixeloop.jpg",
+    "bin/pixeloop-cli.mjs", "runtime/*.mjs", "runtime/*.py", "runtime/*.m", "runtime/speech-reader.cpp",
+    "client/desktop.js", "web/*.html", "web/*.css", "web/*.js", "cordis.patch.yml",
+    "scripts/dsh-desktop.mjs", "assets/pixeloop.svg",
+    "scripts/start.sh", "scripts/check-material-strikes.mjs",
+    "scripts/creative-benchmark.mjs", "scripts/creative-benchmark-review.mjs", "scripts/creative-benchmark-tasks.mjs",
+    "DESKTOP.md", "ARCHITECTURE.md", "TEMPLATES.md", "VALIDATION.md", "BENCHMARK.md",
+    "runtime/template-examples.json"
+  ],
+  "scripts": {
+    "dsh:install": "node scripts/dsh-desktop.mjs install",
+    "dsh:check": "node scripts/dsh-desktop.mjs check",
+    "dsh:remove": "node scripts/dsh-desktop.mjs remove",
+    "test": "node --test --test-concurrency=3 test/*.test.mjs",
+    "test:release": "node --test test/publication.test.mjs test/provider-privacy.test.mjs test/installation.test.mjs test/capture-connection.test.mjs test/capture-recovery.test.mjs test/library-recovery.test.mjs test/production-loop.test.mjs test/contact-rig.test.mjs test/film-promises.test.mjs test/rigid-rig.test.mjs",
+    "test:native": "PIXELOOP_TEST_NATIVE=1 node --test --test-concurrency=1 test/*.test.mjs",
+    "test:desktop": "node scripts/desktop-acceptance.mjs --export",
+    "test:web": "node scripts/web-acceptance.mjs",
+    "test:posters": "node scripts/check-poster-matrix.mjs --render",
+    "test:audio": "node scripts/check-aac-matrix.mjs",
+    "test:routes": "node --test test/creative-routes*.test.mjs",
+    "test:routes:native": "PIXELOOP_TEST_NATIVE=1 node --test --test-concurrency=1 test/creative-routes*.test.mjs",
+    "benchmark:smoke": "node scripts/creative-benchmark.mjs --smoke"
+  },
+  "main": "./runtime/plugin.mjs",
+  "bin": { "pixeloop": "./bin/pixeloop-cli.mjs" },
+  "exports": {".":"./runtime/plugin.mjs","./client":"./client/desktop.js","./mcp":"./runtime/mcp.mjs","./sdk":"./runtime/sdk.mjs","./package.json":"./package.json"},
+  "dsh": {
+    "client":{"platform":"web","immediately":true,"inject":["@deepseek-ai/dsh-client-ui-layout","@deepseek-ai/dsh-client-ui-sidebar","@deepseek-ai/dsh-client-ui-conversation"]},
+    "bundle":{"patch":"./cordis.patch.yml"}
+  }
+}
