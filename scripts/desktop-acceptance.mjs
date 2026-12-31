@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node scripts/desktop-acceptance.mjs [--export]
+// node scripts/desktop-acceptance.mjs [--export] [--shots]
 // Offline Chromium smoke test, NOT the native DSH application. No install or persistent profile.
 // Optional overrides: PIXELOOP_REACT_MODULES, PIXELOOP_PLAYWRIGHT_MODULES (node_modules dirs),
 // PIXELOOP_CHROMIUM (executable). By default use local packages or the existing npm execution cache.
@@ -461,9 +461,104 @@ async function assertCommentVisible(page,where){
     throw Error(where+' 评论或按钮不可见 '+JSON.stringify(rects));
 }
 
+async function exerciseShotEdits(page,project){
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const field=i=>page.getByRole('textbox',{name:'第 '+i+' 镜修改意见',exact:true});
+  const sent=[],viewport=page.viewportSize();
+  const shots=Array.from({length:8},(_,i)=>({id:'s'+(i+1),title:'镜头 '+(i+1),
+    from:3*i,to:3*(i+1),status:'planned',action:'展示第 '+(i+1)+' 步'}));
+  const plan={...project,scenes:[],shotPlan:{authored:[]},previewUrl:null,evidence:null,deliveries:[],export:null,
+    production:{aligned:true,shots,duration:24}};
+  const target=url=>['/api/composition-session','/api/production-feedback'].includes(url.searchParams.get('route'));
+  let refuse=false,live=true;
+  await page.route(target,async r=>{
+    if(r.request().method()==='POST'){
+      sent.push(r.request().postDataJSON());
+      return r.fulfill({json:{accepted:!refuse}});
+    }
+    return r.fulfill({json:{project:plan,feedback:live?{projectId:plan.projectId,versionId:plan.versionId,key:'turn'}:null,
+      activity:{bound:true,stage:'planning',updated:Date.now()}}});
+  });
+  const receipt=n=>page.getByText('已发送 '+n+' 处修改',{exact:true}).waitFor();
+  try{
+    await page.goto(origin+'/?early=1');
+    await button('看分镜').click();
+    await button('修改第 3 镜').click();
+    await field(3).fill('标题移到上方');
+    await field(3).dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true});
+    if(sent.length||!await field(3).evaluate(el=>el===document.activeElement))throw Error('输入法意外发送或焦点丢失');
+    await capture(page,'single-shot-edit');
+    await button('发送 1 处修改').click();
+    await receipt(1);
+    if(sent.length!==1||sent[0].shotRefs?.length!==1||sent[0].shotRefs[0].id!=='s3'||
+      !sent[0].text.includes('第 3 镜「镜头 3」（6–9 秒，镜头 ID s3）：标题移到上方')||
+      !sent[0].text.includes('其他镜头'))throw Error('未正确指定单个镜头');
+    await button('修改第 8 镜').click();
+    await field(8).fill('片尾留白');
+    await button('修改第 2 镜').click();
+    await field(2).fill('旧文案');
+    await button('清除第 2 镜意见').click();
+    await field(2).fill('加大字号');
+    await button('关闭分镜').click();
+    await button('继续修改').click();
+    if(await field(2).inputValue()!=='加大字号')throw Error('关闭后草稿丢失');
+    await button('编辑第 8 镜意见').click();
+    await page.setViewportSize({width:390,height:560});
+    await field(8).fill('片尾留白两秒');
+    await button('定位到第 2 镜').click();
+    if(await field(2).inputValue()!=='加大字号')throw Error('无法跳回第二镜');
+    await button('定位到第 8 镜').click();
+    await field(8).waitFor();
+    for(const el of [field(8),button('发送 2 处修改')]){
+      if(!await el.evaluate(e=>{const {top,left,right,bottom}=e.getBoundingClientRect();
+        return top>=0&&left>=0&&right<=innerWidth&&bottom<=innerHeight&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));
+      }))throw Error('窄窗口遮挡修改区域');
+    }
+    await capture(page,'multi-shot-edit');
+    refuse=true;
+    await field(8).press('Control+Enter');
+    await page.locator('.px-shot-submit [role=alert]').waitFor();
+    if(await field(8).inputValue()!=='片尾留白两秒')throw Error('发送失败丢失意见');
+    refuse=false;
+    await button('发送 2 处修改').evaluate(el=>{el.click();el.click();});
+    await receipt(2);
+    if(sent.length!==3||sent[1].requestId!==sent[2].requestId||sent[2].shotRefs.map(r=>r.id).join(',')!=='s2,s8'||
+      !sent[2].text.includes('加大字号')||!sent[2].text.includes('片尾留白两秒')||sent[2].text.includes('标题移到上方'))
+      throw Error('批量提交、排序或重试错误');
+    await button('修改第 2 镜').click();
+    await field(2).fill('背景改为浅色');
+    shots[1].title='第二步';
+    await button('沿用到第 2 镜').waitFor();
+    if(await button('发送 1 处修改').isEnabled())throw Error('分镜变化时仍可发送');
+    await button('沿用到第 2 镜').click();
+    await button('整体调整').click();
+    await page.getByRole('textbox',{name:'整体修改意见'}).fill('配乐轻一点');
+    await button('发送 2 处修改').click();
+    await receipt(2);
+    if(sent.length!==4||sent[3].shotRefs[0].title!=='第二步'||!sent[3].text.includes('背景改为浅色')||
+      !sent[3].text.includes('配乐轻一点'))throw Error('核对后合并意见错误');
+    await button('关闭分镜').click();
+    plan.shotPlan.authored=['s2'];
+    shots[1].status='saved';
+    await button('改分镜').click();
+    await page.getByRole('button',{name:/^查看第二步/}).waitFor();
+    await button('修改第 2 镜').click();
+    await field(2).fill('沿用原画面');
+    live=false;
+    await button('带到对话').waitFor();
+    if(sent.length!==4||await field(2).inputValue()!=='沿用原画面')throw Error('停止制作后自动发送或丢失意见');
+    report.checks.shotEdits=true;
+  } finally {
+    await page.setViewportSize(viewport);
+    await page.unroute(target);
+  }
+}
+
+
 async function exerciseComments(page,project){
   const button=name=>page.getByRole('button',{name,exact:true});
   const sent=[];
+  let planning=true;
   let current={...project,format:{...project.format,width:1080,height:1920}};
   const target=url=>['/api/composition-session','/api/production-feedback'].includes(url.searchParams.get('route'));
   await page.route(target,r=>{
@@ -471,7 +566,9 @@ async function exerciseComments(page,project){
       sent.push(r.request().postDataJSON());
       return r.fulfill({json:{accepted:true}});
     }
-    return r.fulfill({json:{project:current,feedback:{projectId:current.projectId,versionId:current.versionId,key:'turn'},
+    // Before a storyboard exists, the compact general feedback path is still available.
+    const view=planning?{...current,production:{...current.production,shots:[]}}:current;
+    return r.fulfill({json:{project:view,feedback:{projectId:current.projectId,versionId:current.versionId,key:'turn'},
       activity:{bound:true,stage:'review',updated:Date.now()}}});
   });
   try{
@@ -482,6 +579,7 @@ async function exerciseComments(page,project){
       await button('发送').click();
     }
     await button('补充要求').waitFor();
+    planning=false;
     if(sent.map(s=>s.text).join('/')!=='换成蓝色/保留原声')throw Error('连续补充要求丢失');
     await page.setViewportSize({width:1024,height:720});
     await button('看初版').click();
@@ -1315,7 +1413,7 @@ try {
       await route.abort().catch(() => {});
     }
   });
-  for (const exercise of onlyVoice?[exerciseRecordings]:process.argv.includes('--segments')?[exerciseSegments,exerciseSound]:[exerciseOnboarding,exerciseRecordings,exerciseDesktop, exerciseCard, exerciseComments, exerciseBatchDraft, exerciseSegments, exerciseSound, exerciseGesture, exerciseWorks, exercisePreparation, exerciseShotNames]) {
+  for (const exercise of onlyVoice?[exerciseRecordings]:process.argv.includes('--shots')?[exerciseShotEdits,exerciseComments]:process.argv.includes('--segments')?[exerciseSegments,exerciseSound]:[exerciseOnboarding,exerciseRecordings,exerciseDesktop, exerciseCard, exerciseShotEdits, exerciseComments, exerciseBatchDraft, exerciseSegments, exerciseSound, exerciseGesture, exerciseWorks, exercisePreparation, exerciseShotNames]) {
     if (interrupted) throw interrupted;
     step=exercise.name;
     try { await exercise(page, project); }

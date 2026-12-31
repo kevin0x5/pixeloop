@@ -80,7 +80,7 @@ If the photos are out of order, tell Pixeloop which ones to show first or [set u
 
 - **Watch.** Open the project card in chat or select **Pixeloop** in the sidebar. Expand **Timeline** (时间线) and click a shot to jump to it.
 - **Leave notes.** Click **Add comment** (加评论) or press **C** to pause on a frame. Type a note and press Enter. Keep watching and add as many notes as you need. Choose **Bring to chat** (带到对话) to review them together before sending.
-- **Change direction mid-edit.** While Pixeloop is working, use **补充要求** in the chat progress bar or send your notes from the preview. The current operation finishes before Pixeloop picks up your changes.
+- **Revise shots as you go.** Open the storyboard (看分镜 or 改分镜) and click **Edit** (修改) next to a shot. You can send several notes at once. Use **Overall changes** (整体调整) for feedback on the whole film.
 - **Save.** If the MP4 is ready, choose **Download video** (下载视频). If you only have a preview, choose **Export video** (导出视频). Pixeloop renders the MP4 locally and downloads it automatically. Files that haven’t passed review are labeled **Preview** (预览版).
 
 You can save stills as PNG, music as WAV, and 3D animations as MP4. If a shot includes a 3D model, choose **View model** (查看模型). Drag to rotate it and scroll to zoom.

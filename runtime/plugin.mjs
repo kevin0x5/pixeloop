@@ -72,7 +72,7 @@ export function apply(ctx) {
     async submit(input){
       const project=await compositions.readSession(input.session);
       const live=feedback.describe(input.session,project,progress.read(input.session,project));
-      const receipt=feedback.deliver(input,live);
+      const receipt=feedback.deliver(input,live,project);
       if(receipt?.accepted)progress.amended(input.session,project);
       return receipt;
     },
@@ -213,6 +213,7 @@ export function apply(ctx) {
       'Use the final verdict and active issues only. Historical observations in recheck and firstReview are an audit trail. Resolve missingStageView with quality_review before editing. A needs_playback decision requests evidence. Show the current preview with pending times and stop when viewer input is required. Do not resave, replan or alter the picture merely to reroll a review. Correct confirmed defects in place, then verify the affected motion and its handoff again.',
       'For action trials keep stable subject IDs and call pixeloop_shoot after saving shared staging. Read pixeloop_workflow_guide prototype for exact camera and motion APIs. Resume with pixeloop_direct. Never deliver trial footage as the film.',
       'For 3D action use genuine geometry and move the subject in world space. For jumps use model3d with a GLB asset and bounce (bpm, firstImpact in seconds, rebound). Keep the object legible, avoid unrequested titles or HUDs, and check takeoff, silhouette, contact, audio timing and the final hold independently before delivery.',
+      'For storyboard edits, use the current project and the named shot IDs. Apply all notes in one pass. Keep other shots and audio unchanged unless the viewer also requests a global change. Update the plan first for shots that have not been drawn yet.',
       'Apply new feedback before proceeding or retrying feedback_pending. For timecoded edits read view=progress once. Check commentTargets and attached frames. Inspect missing times in one batch. Group changes by shot, patch and deliver once.',
       'Reuse the project and latest revision/versionId for edits. For a selected box copy its time and region into pixeloop_plan_repair. When only that area may change use lockOutsideAt=true. Check pixeloop_read_creative or pixeloop_read_editable; use pixeloop_update_creative for poster changes, pixeloop_set_style for restyling and pixeloop_edit_scene for individual shots. Preserve approved work and sourced facts.',
       'Keep supplied audio. Quick films already include music. Unless silent, score originals with pixeloop_synth_music, sync effects with pixeloop_synthesize_stems. Call pixeloop_narrate once with all cues or planId. For new unlocked scripts use fitToSpeech=true with 2+ provisional cues and time picture to returned lines. Respect supplied timing. Use separate=true for stems.',

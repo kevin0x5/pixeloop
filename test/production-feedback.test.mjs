@@ -111,3 +111,32 @@ test('桌面桥交给同一轮的下一步，模型收到之前旧计划不能�
   listeners['agent/status']({agent,status:'idle'});
   assert.equal((await request('/api/production-feedback',note)).status,409);
 });
+
+test('分镜修改按镜头定位，单镜和多镜各送达一次，计划变动时整组保留',()=>{
+  const {feedback,project,target,send,received,agent,controller}=fixture();
+  const shots=['开头','示范','收尾'].map((title,i)=>({id:'shot-'+i,title,from:2*i,to:2*i+2,action:'动作 '+i}));
+  const refs=shots.map((shot,i)=>({...shot,number:i+1}));
+  project.production={shots};
+  const single={...send('只改示范'),shotRefs:[refs[1]]};
+  const multiple={...send('调整开头和收尾'),shotRefs:[refs[0],refs[2]]};
+  const submit=arg=>feedback.deliver(arg,target,project);
+  assert.ok(submit(single).accepted);
+  assert.equal(submit(single).id,submit(single).id);
+  assert.equal(received.length,1);
+  feedback.enter(agent,1,controller.signal,received);
+  assert.equal(feedback.defer(agent),false);
+  for(const shotRefs of [[],{},[null],[refs[1],refs[1]],[refs[2],refs[0]],[{...refs[0],number:0}],
+      [refs[0],{...refs[2],id:'other'}],[refs[0],{...refs[2],to:7}],[{...refs[1],title:'换镜'}]])
+    assert.match(submit({...multiple,shotRefs}).error,/分镜已更新/);
+  shots[2].action='新动作';
+  assert.ok(submit(multiple).error);
+  assert.equal(received.length,1);
+  assert.equal(feedback.defer(agent),false);
+  shots[2].action=refs[2].action;
+  shots[0].status='sampled';
+  assert.ok(submit(multiple).accepted);
+  assert.equal(submit(multiple).id,submit(multiple).id);
+  assert.deepEqual(received.map(x=>x.content[0].text),['只改示范','调整开头和收尾']);
+  assert.equal(feedback.defer(agent),true);
+  assert.equal(controller.signal.aborted,false);
+});

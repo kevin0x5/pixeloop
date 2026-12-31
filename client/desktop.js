@@ -1862,8 +1862,8 @@ window.__ModuleLoader__.load({
       return '请一次修改以下 '+rows.length+' 处，其他画面和声音保持不变。\n'+
         rows.map(row=>'• '+Number((row.frame/fps).toFixed(4))+' 秒（第 '+(row.frame+1)+' 帧）'+(row.shot?'「'+row.shot+'」':'')+'：'+row.text).join('\n');
     }
-    async function submitFeedback(target,text,requestId){
-      const result=await send('/api/production-feedback',{data:{...target,text,requestId}});
+    async function submitFeedback(target,text,requestId,shotRefs){
+      const result=await send('/api/production-feedback',{data:{...target,text,requestId,...(shotRefs?.length&&{shotRefs})}});
       if(!result?.accepted)throw new Error('未能送达，意见已保留。');
     }
     function FrameNotes({children,editId,field}){
@@ -2947,17 +2947,178 @@ window.__ModuleLoader__.load({
       return {job,progress,flag,label,hint,ready,special,preview,aligned,available,showShots,deciding};
     }
 
-    function ProductionOverview({project,onPlay,onSuggest}){
+    // Keep each note bound to the cut that was on screen when typing began.
+    // A status update or a new thumbnail alone does not invalidate that cut.
+    function shotRef(shot,index){
+      return {id:shot.id,number:index+1,title:shot.title,from:shot.from,to:shot.to,action:shot.action??''};
+    }
+    function sameShot(ref,shots){
+      const current=shots[ref.number-1];
+      return current&&current.id===ref.id&&current.title===ref.title&&current.from===ref.from&&
+        current.to===ref.to&&(current.action??'')===ref.action;
+    }
+    function shotEditText(rows,overall){
+      if(!rows.length)return overall;
+      const scope=overall?'整体调整：'+overall+'\n请同时处理以下镜头的修改。':
+        '只修改以下 '+rows.length+' 个镜头，其他镜头的画面、声音和时长保持不变。';
+      const seconds=t=>Number(t.toFixed(4));
+      return [scope,...rows.map(({ref:r,text})=>
+        '第 '+r.number+' 镜「'+r.title+'」（'+seconds(r.from)+'–'+seconds(r.to)+' 秒，镜头 ID '+r.id+'）：'+text.trim())].join('\n');
+    }
+
+    function useShotEdits({project,sessionId,target,expanded,close,refresh,offline}){
+      const shots=project.production?.shots??[];
+      const [rows,setRows]=useState([]),[whole,setWhole]=useState('');
+      // One expanded editor: null when folded, false for the entire film, or a shot ID.
+      const [active,setActive]=useState(null),[busy,setBusy]=useState(false);
+      const [error,setError]=useState(''),[sent,setSent]=useState(null);
+      const input=useRef(null),attempt=useRef(null),lock=useRef(false);
+      const edited=rows.filter(r=>r.text.trim()).sort((a,b)=>a.ref.number-b.ref.number);
+      const count=edited.length+Number(!!whole.trim());
+      const stale=edited.filter(r=>!sameShot(r.ref,shots));
+      const message=shotEditText(edited,whole.trim());
+      const tooLong=message.length>12000;
+      const live=target&&target.projectId===project.projectId&&target.versionId===project.versionId?target:null;
+      const disabled=busy||!count||!!offline||!!stale.length||tooLong||!!(target&&!live);
+      const note=id=>rows.find(r=>r.ref.id===id);
+      const editRevision=useRef(0);
+      function touch(){
+        editRevision.current++;
+        attempt.current=null;
+        setError('');setSent(null);
+      }
+      function change(shot,index,text){
+        touch();
+        if(!shot){setWhole(text);return;}
+        setRows(prev=>{
+          const keep=prev.filter(r=>r.ref.id!==shot.id);
+          return text?[...keep,{ref:shotRef(shot,index),text}]:keep;
+        });
+      }
+      function toggle(id){
+        setError('');setSent(null);
+        setActive(previous=>previous===id?null:id);
+      }
+      function revealInput(){
+        const field=input.current;
+        if(!field)return;
+        field.focus({preventScroll:true});
+        const row=field.closest('.px-board-row');
+        if(!row)return;
+        const list=row.parentElement;
+        const target=row.offsetHeight<list.clientHeight?row:field;
+        const bounds=target.getBoundingClientRect(),box=list.getBoundingClientRect();
+        if(bounds.top<box.top)list.scrollTop+=bounds.top-box.top-4;
+        else if(bounds.bottom>box.bottom)list.scrollTop+=bounds.bottom-box.bottom+4;
+      }
+      const conflict=stale.some(r=>r.ref.id===active);
+      useLayoutEffect(()=>{
+        if(!expanded||active===null||conflict)return;
+        revealInput();
+        if(!input.current)return;
+        const observer=new ResizeObserver(()=>{
+          if(input.current===document.activeElement)revealInput();
+        });
+        observer.observe(input.current);
+        observer.observe(input.current.closest('.px-production-popover'));
+        return ()=>observer.disconnect();
+      },[active,expanded,conflict]);
+      useEffect(()=>{
+        if(!sent)return;
+        const timer=setTimeout(()=>setSent(null),3800);
+        return ()=>clearTimeout(timer);
+      },[sent]);
+      async function submit(){
+        if(disabled||lock.current)return;
+        if(!live){
+          close();
+          const original=editRevision.current;
+          beginRevision(project,null,{sessionId,note:message,onInsert:()=>{
+            if(original===editRevision.current)clear();
+          }});
+          return;
+        }
+        lock.current=true;setBusy(true);setError('');
+        const key=attempt.current??=noteId();
+        try{
+          await submitFeedback({...live,session:sessionId},message,key,edited.map(r=>r.ref));
+          clear();
+          setSent('已发送 '+count+' 处修改');
+          refresh();
+        }catch(e){
+          setError(e.message);
+          refresh();
+        }finally{lock.current=false;setBusy(false);}
+      }
+      function clear(){
+        editRevision.current++;
+        attempt.current=null;setRows([]);setWhole('');setActive(null);setError('');
+      }
+      function field(shot,index){
+        const id=shot?.id??false;
+        const text=shot?note(id)?.text??'':whole;
+        const label=shot?'第 '+(index+1)+' 镜':'整体';
+        if(active!==id)return text.trim()?h('button',{className:'px-shot-summary',type:'button',disabled:busy,
+          'aria-label':'编辑'+label+'意见',onClick:()=>toggle(id)},icon('pencil',12),h('span',null,text.trim())):null;
+        return h('div',{className:'px-shot-field',onKeyDown:e=>{
+          e.stopPropagation();
+          if(e.nativeEvent.isComposing)return;
+          if(e.key==='Escape'){e.preventDefault();setActive(null);}
+          if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();void submit();}
+        }},h('textarea',{ref:input,rows:2,disabled:busy,maxLength:2000,'aria-label':label+'修改意见',
+          placeholder:shot?'这一镜想怎么改？':'整支视频想怎么改？',value:text,
+          onChange:e=>change(shot,index,e.target.value)}),
+          text?h('button',{type:'button',disabled:busy,'aria-label':'清除'+label+'意见',title:'清除意见',
+            onClick:()=>{change(shot,index,'');input.current?.focus();}},icon('close',14)):null);
+      }
+      const unresolved=stale.map(({ref,text})=>{
+        const index=shots.findIndex(s=>s.id===ref.id);
+        return h('div',{key:ref.id,className:'px-shot-conflict'},
+          h('strong',null,'原第 '+ref.number+' 镜「'+ref.title+'」'+(index<0?'已移除':'有变化')),
+          h('p',null,text),
+          index>=0?h('button',{type:'button',disabled:busy,onClick:()=>{change(shots[index],index,text);setActive(ref.id);}},
+            '沿用到第 '+(index+1)+' 镜'):null,
+          h('button',{type:'button',disabled:busy,onClick:()=>{change(ref,-1,'');setActive(null);}},'放弃这条'));
+      });
+      function jump(id,label){
+        return h('button',{type:'button',key:id,disabled:busy,'aria-label':'定位到'+label,
+          'aria-pressed':active===id,onClick:()=>active===id?revealInput():setActive(id)},label);
+      }
+      const messageLine=error||(offline?'进度暂未更新，意见已保留':stale.length?'分镜有变化，请核对意见':
+        tooLong?'修改意见过长，请精简':target&&!live?'正在更新分镜':sent);
+      const footer=count||active!==null||sent||error?h('div',{className:'px-shot-submit'},
+        messageLine?h('span',{role:error?'alert':'status'},messageLine):
+          h('div',{className:'px-edit-index',role:'group','aria-label':'待发送的修改'},
+            whole.trim()?jump(false,'整体调整'):null,
+            edited.map(({ref})=>jump(ref.id,'第 '+ref.number+' 镜'))),
+        sent&&!count?null:h('button',{type:'button',disabled,onClick:submit},
+          busy?'发送中…':!target?'带到对话':count?'发送 '+count+' 处修改':'发送修改')):null;
+      return {active,field,busy,toggle,footer,unresolved,hasDraft:!!rows.length||!!whole,
+        stale:id=>stale.some(r=>r.ref.id===id)};
+    }
+
+
+
+    function ProductionOverview({project,onPlay,expanded,activeTurn,target,sessionId,close,refresh,offline,onDraft,boardKey}){
+      const edits=useShotEdits({project,sessionId,target,expanded,close,refresh,offline});
+      useLayoutEffect(()=>onDraft(edits.hasDraft?boardKey:null),[onDraft,edits.hasDraft,boardKey]);
+      if(!expanded)return null;
       const {shots=[],duration}=project.production??{};
       const {job,progress,flag,ready,preview,aligned,available,showShots,deciding}=productionStatus(project);
       const {quality,outstanding}=playbackState(project);
       const canReview=aligned&&preview&&!ready&&job?.state!=='running'&&job?.state!=='failed'&&!deciding&&
         !project.repair?.active&&!(project.direction?.alternatives&&!project.direction.selection);
       const queue=canReview?playbackTarget(project,quality,outstanding):null;
+      const editable=edits.hasDraft||edits.active!==null||!!(activeTurn&&shots.length&&!ready&&(target||!preview));
       return h(React.Fragment,null,
-        h('header',{className:'px-production-heading'},h('h2',null,project.title),
+        h('header',{className:'px-production-heading'},
+          editable?h('div',{className:'px-board-head'},
+            h('h2',null,project.title),
+            h('button',{type:'button','aria-expanded':edits.active===false,disabled:edits.busy,onClick:()=>edits.toggle(false)},'整体调整'),
+            h('button',{type:'button','aria-label':'关闭分镜',onClick:close},icon('close',16))):h('h2',null,project.title),
           h('p',{'aria-live':'polite'},flag,duration?` · ${duration} 秒`:'',
             showShots?' · 可预览 '+available+'/'+shots.length+' 镜':shots.length?' · '+shots.length+' 个镜头':'')),
+        editable?h('div',{className:'px-board-overall'},edits.field(null)):null,
         job?.state==='failed'?h('p',{className:'px-production-empty',role:'alert'},filmProblem(job.error)):null,
         progress?h('progress',{className:'px-production-progress',value:progress.frames,max:progress.total,
           'aria-label':'成片渲染帧数'}):showShots?h('progress',{className:'px-production-progress',value:available,max:shots.length,
@@ -2966,18 +3127,33 @@ window.__ModuleLoader__.load({
           const viewable=aligned&&preview&&(ready||hasShotPreview(project,shot));
           const target=queue&&viewable&&shot.status==='playback'?playbackTarget(project,quality,outstanding,shot):null;
           const label=target?'回看片段':shotStates[shot.status];
-          const body=h(React.Fragment,null,
-            shot.sample?h('img',{src:desktopUrl(`/api/compositions/${project.projectId}/evidence/${project.versionId}/${shot.sample.image}`),alt:'',loading:'lazy'}):
-              h('span',{className:'px-shot-placeholder','aria-hidden':'true'},String(index+1).padStart(2,'0')),
-            h('span',{className:'px-shot-copy'},h('strong',null,shot.title),h('small',null,shotRange(shot)),
-              shot.issue?h('small',{className:'px-shot-issue',title:shot.issue},shot.issue):
-                shot.action?h('small',{className:'px-shot-action',title:shot.action},shot.action):null),
-            h('span',{className:'px-shot-state','data-stage':target?'replay':shot.status},label,target?icon('play',11):null));
-          return h('li',{key:shot.id},viewable?h('button',{type:'button',onClick:()=>onPlay(target||shot),
-            'aria-label':target?'回看片段，'+shot.title:`查看${shot.title}，${label}`},body):h('div',null,body));
+          const time=shotRange(shot),number=String(index+1).padStart(2,'0');
+          const poster=shot.sample?h('img',{src:desktopUrl(`/api/compositions/${project.projectId}/evidence/${project.versionId}/${shot.sample.image}`),alt:'',loading:'lazy'}):
+            h('span',{className:'px-shot-placeholder','aria-hidden':'true'},number);
+          const detail=shot.issue?h('small',{className:'px-shot-issue',title:shot.issue},shot.issue):
+            shot.action?h('small',{className:'px-shot-action',title:shot.action},shot.action):null;
+          const state=h('span',{className:'px-shot-state','data-stage':target?'replay':shot.status},label,target?icon('play',11):null);
+          const playLabel=target?'回看片段，'+shot.title:`查看${shot.title}，${label}`;
+          if(!editable)return h('li',{key:shot.id},h(viewable?'button':'div',viewable?
+            {type:'button',onClick:()=>onPlay(target||shot),'aria-label':playLabel}:null,poster,
+            h('span',{className:'px-shot-copy'},h('strong',null,shot.title),h('small',null,time),detail),state));
+          const open=edits.active===shot.id,changed=edits.stale(shot.id);
+          const toggle=()=>edits.toggle(shot.id);
+          const action=open?'收起':'修改';
+          return h('li',{key:shot.id,className:'px-board-row','data-editing':open,'data-has-picture':!!shot.sample},
+            h('button',{className:'px-board-main',type:'button',disabled:!viewable&&(edits.busy||changed),
+              onClick:viewable?()=>onPlay(target||shot):toggle,
+              'aria-label':viewable?playLabel:(open?'收起':'编辑')+'第 '+(index+1)+' 镜，'+shot.title},
+              h('span',{className:'px-board-number'},poster,viewable?h('span',null,icon('play',11)):null),
+              h('span',{className:'px-shot-copy'},
+                h('span',{className:'px-shot-top'},h('strong',{title:shot.title},shot.title),
+                  h('small',null,shot.sample?number+' · ':null,time,shot.status!=='planned'?' · ':null,shot.status!=='planned'?state:null)),detail)),
+            h('button',{className:'px-board-toggle',type:'button',disabled:edits.busy||changed,
+              'aria-label':action+'第 '+(index+1)+' 镜','aria-expanded':open,onClick:toggle},action),
+            !changed?edits.field(shot,index):null);
         })):preview?null:h('p',{className:'px-production-empty'},'分镜确定后，镜头会按顺序列在这里。'),
-        !preview&&shots.length&&onSuggest?h('footer',{className:'px-production-footer'},
-          h('span',null,'分镜草稿'),h('button',{type:'button',onClick:onSuggest},'调整分镜')):
+        edits.unresolved.length?h('div',{className:'px-shot-conflicts'},edits.unresolved):null,
+        editable&&edits.footer?edits.footer:
         preview||job?.state==='failed'?h('footer',{className:'px-production-footer'},
           queue?h('button',{type:'button',onClick:()=>onPlay(null)},'预览整片'):
             h('span',null,ready?'可以播放或保存到本机':job?.state==='failed'?'工程已保留':job?.state==='running'?'可以离开，导出会继续':preview?'预览会随制作更新':''),
@@ -3036,7 +3212,7 @@ window.__ModuleLoader__.load({
       if(shots.length)return ['分镜已排好',shots.length+' 个镜头'];
       return ['正在准备画面',''];
     }
-    function QuickFeedback({target}){
+    function QuickFeedback({target,hasBoard}){
       const [text,setText]=useState(''),[open,setOpen]=useState(false),[busy,setBusy]=useState(false);
       const [error,setError]=useState(''),[sent,setSent]=useState(false);
       const attempt=useRef(null),lock=useRef(false);
@@ -3055,16 +3231,12 @@ window.__ModuleLoader__.load({
         }catch(e){setError(e.message);}
         finally{lock.current=false;setBusy(false);}
       }
-      useEffect(()=>{
-        const reveal=e=>{if(e.detail===target.session)setOpen(true);};
-        window.addEventListener('pixeloop-feedback-open',reveal);
-        return ()=>window.removeEventListener('pixeloop-feedback-open',reveal);
-      },[target.session]);
+      if(hasBoard&&!open&&!text)return null;
       if(!open)return h(React.Fragment,null,
         sent&&!target.pending?h('small',null,'已发送'):null,
         h('button',{type:'button',onClick:()=>setOpen(true)},icon('chat',13),'补充要求'));
       return h('div',{className:'px-chat-note',onKeyDown:e=>e.stopPropagation()},
-        h('textarea',{autoFocus:true,rows:1,maxLength:2000,value:text,disabled:busy,placeholder:'补充要求，下一步处理','aria-label':'补充要求',
+        h('textarea',{autoFocus:true,rows:1,maxLength:2000,value:text,disabled:busy,placeholder:'想补充什么？','aria-label':'补充要求',
           onChange:e=>{attempt.current=null;setText(e.target.value);setError('');},
           onKeyDown:e=>{
             if(e.nativeEvent.isComposing)return;
@@ -3092,9 +3264,10 @@ window.__ModuleLoader__.load({
         !error&&!stale&&detail?h('small',null,detail):null,
         !error&&!frames&&age>0?h('small',null,age+' 分钟前更新'):null,
         !error&&entry.open?h('button',{type:'button',onClick:entry.open,'aria-haspopup':'dialog'},
-          icon(entry.play?'play':'sample',12),entry.label):null,
+          icon(entry.play?'play':entry.board?'pencil':'sample',12),entry.drafts&&!entry.play?'继续修改':entry.label):null,
         entry.feedback?.pending?h('small',null,'已收到，下一步处理'):null,
-        entry.feedback?h(QuickFeedback,{key:entry.feedback.key,target:entry.feedback}):null);
+        entry.board&&entry.play?h('button',{type:'button',onClick:entry.board,'aria-haspopup':'dialog'},icon('pencil',12),entry.drafts?'继续修改':'改分镜'):null,
+        entry.feedback?h(QuickFeedback,{key:entry.feedback.key,target:entry.feedback,hasBoard:!!entry.board}):null);
     }
 
     function NativeChatStatus({sessionId}){
@@ -3104,6 +3277,14 @@ window.__ModuleLoader__.load({
       });
       const project=resource.data?.project;
       const activity=resource.data?.activity;
+      const [draftFor,setDraftFor]=useState(null);
+      const boardKey=JSON.stringify([sessionId,project?.projectId]);
+      const drafts=draftFor===boardKey;
+      const origin=useRef(null);
+      function openBoard(event){
+        origin.current=event.currentTarget;
+        menu.current?.showPopover();
+      }
       useLayoutEffect(()=>{
         const line=productionLine(activity,project);
         if(!line)return;
@@ -3114,7 +3295,8 @@ window.__ModuleLoader__.load({
         const entry={line,polledAt:Date.now(),feedback:resource.data?.feedback?{...resource.data.feedback,session:sessionId}:null,updated:activity.comparison?.updated??activity.updated,error:resource.error,play,
           label:play?(status.ready?(activity.previous?'查看上一版':'看成片'):
             project.deliveries?.some(file=>file.versionId!==project.versionId)?'看修改稿':'看初版'):'看分镜',
-          open:play?()=>watch(null):plan?()=>menu.current?.showPopover():null};
+          drafts,board:(drafts||plan&&!status.ready&&resource.data?.feedback)?openBoard:null,
+          open:play?()=>watch(null):plan||drafts?openBoard:null};
         chatUpdates.set(sessionId,entry);
         for(const listener of chatListeners)listener();
         return ()=>{
@@ -3122,7 +3304,7 @@ window.__ModuleLoader__.load({
           chatUpdates.delete(sessionId);
           for(const listener of chatListeners)listener();
         };
-      },[activity,project,sessionId,resource.error,resource.data?.feedback]);
+      },[activity,project,sessionId,resource.error,resource.data?.feedback,drafts]);
       const panelId=useId();
       const [expanded,setExpanded]=useState(false);
       const [viewer,setViewer]=useState(null);
@@ -3143,15 +3325,22 @@ window.__ModuleLoader__.load({
       useLayoutEffect(()=>{
         if(!expanded)return;
         const place=()=>{
-          const bounds=trigger.current?.getBoundingClientRect();
-          if(!bounds||!menu.current)return;
-          const right=Math.min(window.innerWidth-menu.current.offsetWidth-12,window.innerWidth-bounds.right);
-          menu.current.style.right=`${Math.max(12,Math.round(right))}px`;
-          menu.current.style.top=`${Math.round(bounds.bottom)+8}px`;
+          const anchor=origin.current?.isConnected?origin.current:trigger.current;
+          const bounds=anchor?.getBoundingClientRect(),panel=menu.current;
+          if(!bounds||!panel)return;
+          const dock=anchor!==trigger.current;
+          const x=dock?(bounds.left+bounds.right-panel.offsetWidth)/2:bounds.right-panel.offsetWidth;
+          const y=dock&&bounds.top>window.innerHeight/2?bounds.top-panel.offsetHeight-8:bounds.bottom+8;
+          const clamp=(value,limit)=>Math.max(12,Math.min(Math.round(value),limit-12));
+          panel.style.right='auto';
+          panel.style.left=clamp(x,window.innerWidth-panel.offsetWidth)+'px';
+          panel.style.top=clamp(y,window.innerHeight-panel.offsetHeight)+'px';
         };
         place();
+        const observer=new ResizeObserver(place);
+        observer.observe(menu.current);
         window.addEventListener('resize',place);
-        return ()=>window.removeEventListener('resize',place);
+        return ()=>{observer.disconnect();window.removeEventListener('resize',place);};
       },[expanded]);
       if(!project)return null;
       const {ready,label,hint,flag:status,special,job}=productionStatus(project);
@@ -3160,24 +3349,20 @@ window.__ModuleLoader__.load({
       const flag=live||status;
       const draft=!special&&!ready&&activity?.bound&&!project.production?.rehearsal?.needsChoice&&
         !!(project.shotPlan?.authored?.length||project.scenes?.length||project.production?.shots?.some(s=>s.sample));
-      const direct=special||ready;
+      const direct=(special||ready)&&!drafts;
       const directLabel=ready&&activity?.previous?'查看上一版':label;
-      const suggest=()=>{
-        menu.current?.hidePopover();
-        if(resource.data?.feedback){
-          window.dispatchEvent(new CustomEvent('pixeloop-feedback-open',{detail:sessionId}));
-        }else beginRevision(project,null,{sessionId});
-      };
+      const close=()=>menu.current?.hidePopover();
       function watch(shot){menu.current?.hidePopover();setViewer({shot,id:project.projectId});}
       return h(React.Fragment,null,
         h('button',{ref:trigger,type:'button',className:'px-session-video','data-ready':direct,
           'aria-controls':direct?undefined:panelId,'aria-expanded':direct?undefined:expanded,
           'aria-haspopup':direct?'dialog':undefined,title:direct?directLabel:'制作进度 · '+flag,
-          onClick:()=>direct?watch(null):menu.current?.togglePopover()},
+          onClick:()=>{origin.current=trigger.current;if(direct)watch(null);else menu.current?.togglePopover();}},
           icon(direct?(special?mediaKind(project):'play'):'sample',14),resource.error?'进度未更新':direct?directLabel:flag,
           !resource.error&&!direct&&hint?h('small',null,hint):null,!direct?icon('down',12):null),
-        h('section',{ref:menu,id:panelId,popover:'auto',className:'px-production-popover','aria-label':'影片制作进度'},
-          expanded?h(ProductionOverview,{project,onPlay:watch,onSuggest:activity?.bound?suggest:null}):null),
+        h('section',{ref:menu,id:panelId,popover:'auto',className:'px-production-popover',role:'dialog','aria-label':'影片制作进度'},
+          h(ProductionOverview,{key:boardKey,boardKey,project,onPlay:watch,sessionId,expanded,close,
+            target:resource.data?.feedback,activeTurn:activity?.bound,refresh:resource.refresh,offline:resource.error,onDraft:setDraftFor})),
         h('dialog',{ref:dialog,className:'px-root px-modal px-video-modal','aria-label':project.title,onClose:()=>setViewer(null)},
           viewer&&viewer.id===project.projectId?h(React.Fragment,null,
             h(Button,{tone:'quiet px-viewer-close','aria-label':'关闭预览',title:'关闭预览',onClick:()=>dialog.current?.close()},icon('close',17)),
@@ -3510,7 +3695,7 @@ window.__ModuleLoader__.load({
 .px-production-heading p{margin:5px 0 0;color:var(--sub);font-size:12px}
 .px-production-progress{display:block;width:calc(100% - 32px);height:4px;margin:0 16px 10px;accent-color:var(--accent)}
 .px-production-shots{list-style:none;margin:0;padding:0 9px 8px;max-height:min(48vh,355px);overflow:auto}
-.px-production-shots li>button,.px-production-shots li>div{display:grid;grid-template-columns:68px minmax(0,1fr) auto;gap:9px;
+.px-production-shots li:not(.px-board-row)>button,.px-production-shots li:not(.px-board-row)>div,.px-board-row>.px-board-main{display:grid;grid-template-columns:68px minmax(0,1fr) auto;gap:9px;
   align-items:center;width:100%;box-sizing:border-box;border:0;background:none;border-radius:8px;padding:7px;color:var(--ink);font:inherit;text-align:left}
 .px-production-shots li>button{cursor:pointer}
 .px-production-shots li>button:hover{background:var(--hover)}
@@ -3530,6 +3715,66 @@ window.__ModuleLoader__.load({
 .px-production-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px 8px 16px;border-top:1px solid var(--line);color:var(--sub);font-size:11px}
 .px-production-footer button{border:0;border-radius:7px;background:none;color:var(--accent);font:inherit;font-size:12px;font-weight:600;padding:6px 8px;cursor:pointer}
 .px-production-footer button:hover{background:var(--hover)}
+.px-production-popover:popover-open:has(.px-board-head){display:flex;flex-direction:column;width:min(468px,calc(100vw - 24px));
+  max-height:min(640px,calc(100dvh - 32px));overflow:hidden;box-shadow:var(--px-shadow)}
+.px-board-head,.px-shot-submit{display:flex;align-items:center;gap:8px}
+.px-board-head h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.px-board-head button,.px-production-shots li.px-board-row>.px-board-toggle,.px-shot-conflict button,
+.px-shot-field button,.px-production-popover button.px-shot-summary,.px-shot-submit button{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;border-radius:8px;
+  color:var(--accent);background:transparent;padding:5px 8px;width:auto;cursor:pointer;
+  font:500 13px/1.45 var(--px-font);white-space:nowrap}
+.px-board-head button:hover,.px-production-shots li.px-board-row>.px-board-toggle:hover,.px-shot-field button:hover,
+.px-shot-conflict button:hover,.px-board-head button[aria-expanded=true]{background:var(--hover)}
+.px-board-head button:last-child,.px-shot-field button{color:var(--sub);padding:6px}
+.px-production-popover:has(.px-board-head) .px-production-shots{flex:1 1 auto;min-height:0;max-height:none;
+  padding:1px 9px 10px;overscroll-behavior:contain;scroll-padding:6px}
+.px-board-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-radius:10px;
+  padding:2px 6px 2px 3px;column-gap:2px}
+.px-board-row[data-editing=true]{background:var(--hover)}
+.px-production-shots li.px-board-row>.px-board-main{display:grid;grid-template-columns:auto minmax(0,1fr);padding:6px;gap:10px}
+.px-board-row .px-board-main:disabled{cursor:default;color:var(--ink)}
+.px-board-number{position:relative;display:grid;place-items:center}
+.px-board-number .px-shot-placeholder{width:31px;aspect-ratio:1;border-radius:8px;font-size:12px;background:var(--hover)}
+.px-board-number>span:last-child:not(.px-shot-placeholder){position:absolute;display:grid;place-items:center;width:22px;
+  height:22px;background:#111a;color:#fff;border-radius:50%}
+.px-shot-top{display:flex;gap:2px 9px;align-items:baseline;min-width:0;flex-wrap:wrap}
+.px-shot-top strong{min-width:0}
+.px-board-row .px-shot-copy small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.px-board-row[data-editing=true] .px-shot-copy :is(.px-shot-issue,.px-shot-action,strong){white-space:normal;overflow-wrap:anywhere}
+.px-board-row[data-editing=true] .px-shot-copy :is(.px-shot-issue,.px-shot-action){max-height:4.45em;overflow:auto}
+.px-board-overall:not(:empty){padding:0 16px 10px}
+.px-board-row>:is(.px-shot-field,.px-shot-summary){grid-column:1/-1;margin:2px 5px 5px 9px}
+.px-shot-field{position:relative;display:flex;min-width:0}
+.px-shot-field textarea{display:block;width:100%;box-sizing:border-box;resize:none;field-sizing:content;min-height:56px;
+  max-height:110px;padding:9px 32px 9px 11px;font:400 14px/1.45 var(--px-font);border:1px solid var(--line);
+  border-radius:9px;outline:none;background:var(--sheet);color:var(--ink)}
+.px-shot-field textarea:focus{border-color:color-mix(in srgb,var(--accent) 65%,var(--line))}
+.px-shot-field textarea::placeholder{color:var(--sub)}
+.px-shot-field button{position:absolute;right:4px;top:4px}
+.px-production-popover button.px-shot-summary{display:flex;justify-content:start;min-width:0;max-width:100%;
+  background:color-mix(in srgb,var(--accent) 7%,transparent);padding:5px 9px;gap:7px}
+.px-shot-summary span{overflow:hidden;text-overflow:ellipsis}
+.px-shot-summary svg{flex-shrink:0}
+.px-shot-submit{flex:none;justify-content:space-between;border-top:1px solid var(--line);padding:11px 16px;min-height:32px}
+.px-shot-submit>span{min-width:0;overflow-wrap:anywhere;font:400 12px/1.4 var(--px-font);color:var(--sub);max-height:4.3em;overflow:auto}
+.px-shot-submit>span[role=alert]{color:var(--px-danger)}
+.px-edit-index{display:flex;min-width:0;align-items:center;gap:4px;flex-wrap:wrap;max-height:64px;overflow:auto}
+.px-edit-index button{font-size:12px;padding:5px 8px;color:var(--sub);background:var(--hover)}
+.px-edit-index button[aria-pressed=true],.px-edit-index button:hover{background:color-mix(in srgb,var(--accent) 9%,transparent);color:var(--accent)}
+.px-shot-submit>button{background:var(--ink);color:var(--sheet);font-weight:560;min-height:32px;padding-inline:14px;border-radius:10px}
+.px-shot-submit>button:not(:disabled):hover{opacity:.85}
+.px-shot-submit button:disabled{opacity:.4;cursor:default}
+.px-shot-conflicts{padding:8px 16px;font-size:13px;max-height:26vh;overflow:auto;background:var(--hover)}
+.px-shot-conflict p{margin:4px 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.px-production-popover:has(.px-board-head) button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:410px){
+  .px-board-row .px-board-number img{width:48px}
+  .px-board-row .px-shot-copy small{font-size:11px}
+  .px-board-row .px-shot-top{display:grid;gap:2px}
+  .px-board-row .px-shot-state{display:none}
+}
+
 .px-video-modal:not([open]){display:none}
 .px-video-modal{width:min(790px,calc(100vw - 28px));max-height:calc(100vh - 40px);height:auto;overflow:auto;padding:18px}
 .px-video-modal .px-project,.px-card .px-project{padding:0;margin-top:0}
@@ -4187,7 +4432,7 @@ window.__ModuleLoader__.load({
 .px-note-link time{color:var(--px-arc);font-variant-numeric:tabular-nums;flex:none}
 .px-note-link:hover time{text-decoration:underline}
 .px-note-entry textarea,.px-chat-note textarea{box-sizing:border-box;field-sizing:content;min-width:0;flex:1;max-height:110px;resize:vertical;padding:8px 10px;line-height:1.5;font-size:14px;color:var(--px-fg);border-radius:10px;border:1px solid var(--px-line);background:var(--px-pane)}
-.px-chat-note{flex-basis:100%;flex-wrap:wrap}
+.px-chat-note{width:min(420px,100%);flex-wrap:wrap}
 .px-chat-note .px-error{flex-basis:100%}
 .px-player-actions{display:flex;align-items:center;gap:10px;flex:none}
 .px-link-lost{display:flex;align-items:center;justify-content:center;gap:6px}
